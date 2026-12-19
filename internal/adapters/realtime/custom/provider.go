@@ -278,23 +278,24 @@ func (p *Provider) isEpochRevokedOrClosed(epoch uint64) bool {
 func (p *Provider) runTurn(turnCtx, parentCtx context.Context, sid, baseURL string, protocol config.CustomProtocol, model string, history []chatHistoryItem, in realtime.TurnInput) {
 	var apiKey []byte
 	var err error
-	if localTok, ok := config.ResolveManagedLocalTokenForURL(baseURL); ok {
-		apiKey = localTok
+	if config.IsLoopbackEndpoint(baseURL) {
+		// Codex P0-2: Loopback targets may ONLY use the port-bound managed local token (or remain
+		// unauthenticated for Ollama / LM Studio). NEVER send stored cloud Custom API keys to loopback.
+		if localTok, ok := config.ResolveManagedLocalTokenForURL(baseURL); ok {
+			apiKey = localTok
+		}
 	} else {
 		apiKey, err = p.opts.Secrets.Get(config.SecretKeyCustomAPIKey)
 		if err != nil {
-			if !config.IsSecretMissing(err) || !config.IsLoopbackEndpoint(baseURL) {
-				p.emitIfEpochValid(in.Epoch, realtime.Event{
-					Kind:       realtime.EventError,
-					SessionID:  sid,
-					Epoch:      in.Epoch,
-					TurnID:     in.TurnID,
-					ObservedAt: time.Now(),
-					Err:        err,
-				})
-				return
-			}
-			apiKey = nil
+			p.emitIfEpochValid(in.Epoch, realtime.Event{
+				Kind:       realtime.EventError,
+				SessionID:  sid,
+				Epoch:      in.Epoch,
+				TurnID:     in.TurnID,
+				ObservedAt: time.Now(),
+				Err:        err,
+			})
+			return
 		}
 	}
 	defer config.ZeroBytes(apiKey)

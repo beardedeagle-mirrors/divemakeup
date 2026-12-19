@@ -40,6 +40,8 @@ type LocalLLMConfig struct {
 	Enabled          bool             `json:"enabled,omitempty"`
 	RuntimeMode      LocalRuntimeMode `json:"runtime_mode,omitempty"`
 	ActiveModelID    string           `json:"active_model_id,omitempty"`
+	OllamaModel      string           `json:"ollama_model,omitempty"`
+	LMStudioModel    string           `json:"lmstudio_model,omitempty"`
 	CustomGGUFPath   string           `json:"custom_gguf_path,omitempty"`
 	CustomMMProjPath string           `json:"custom_mmproj_path,omitempty"`
 	Accelerator      LocalAccelerator `json:"accelerator,omitempty"`
@@ -94,7 +96,12 @@ func (l LocalLLMConfig) EffectiveContextSize() int {
 
 // LoopbackBaseURL returns the canonical 127.0.0.1 OpenAI-compatible base URL for this local runtime.
 func (l LocalLLMConfig) LoopbackBaseURL() string {
-	switch l.EffectiveRuntimeMode() {
+	return l.LoopbackBaseURLForMode(l.EffectiveRuntimeMode())
+}
+
+// LoopbackBaseURLForMode returns the canonical 127.0.0.1 OpenAI-compatible base URL for mode.
+func (l LocalLLMConfig) LoopbackBaseURLForMode(mode LocalRuntimeMode) string {
+	switch mode {
 	case LocalRuntimeOllama:
 		return "http://127.0.0.1:11434/v1"
 	case LocalRuntimeLMStudio:
@@ -102,6 +109,54 @@ func (l LocalLLMConfig) LoopbackBaseURL() string {
 	default:
 		return fmt.Sprintf("http://127.0.0.1:%d/v1", l.EffectivePort())
 	}
+}
+
+// EffectiveModelForMode returns the served/selected model identifier for the given local runtime mode.
+// For Ollama and LM Studio, returns the persisted user choice (or DefaultOllamaVisionModel only as a
+// placeholder when no custom selection is saved yet — callers must check live discovery before claiming readiness).
+func (l LocalLLMConfig) EffectiveModelForMode(mode LocalRuntimeMode) string {
+	switch mode {
+	case LocalRuntimeOllama:
+		if s := strings.TrimSpace(l.OllamaModel); s != "" {
+			return s
+		}
+		return DefaultOllamaVisionModel
+	case LocalRuntimeLMStudio:
+		if s := strings.TrimSpace(l.LMStudioModel); s != "" {
+			return s
+		}
+		return DefaultOllamaVisionModel
+	default:
+		if spec, ok := LookupLocalModel(l.EffectiveModelID()); ok && strings.TrimSpace(spec.ServedModelName) != "" {
+			return spec.ServedModelName
+		}
+		return DefaultOllamaVisionModel
+	}
+}
+
+// MatchManagedLocalMode checks whether rawURL matches one of Dive Makeup's three known local engine
+// endpoints (embedded configured port, Ollama :11434, or LM Studio :1234). Arbitrary custom loopback
+// ports (e.g. :8080) intentionally return ("", false) so hand-configured Custom endpoints are preserved.
+func (l LocalLLMConfig) MatchManagedLocalMode(rawURL string) (LocalRuntimeMode, bool) {
+	norm := strings.ToLower(strings.TrimRight(strings.TrimSpace(rawURL), "/"))
+	switch norm {
+	case strings.ToLower(strings.TrimRight(l.LoopbackBaseURLForMode(LocalRuntimeEmbedded), "/")),
+		fmt.Sprintf("http://localhost:%d/v1", l.EffectivePort()),
+		"http://127.0.0.1:18492/v1", "http://localhost:18492/v1":
+		return LocalRuntimeEmbedded, true
+	case "http://127.0.0.1:11434/v1", "http://localhost:11434/v1":
+		return LocalRuntimeOllama, true
+	case "http://127.0.0.1:1234/v1", "http://localhost:1234/v1":
+		return LocalRuntimeLMStudio, true
+	default:
+		return "", false
+	}
+}
+
+// HasCuratedLlamaRuntime reports whether an official prebuilt llama-server archive exists for goos/goarch.
+func HasCuratedLlamaRuntime(goos, goarch string) bool {
+	_, ok := CuratedLlamaRuntime(goos, goarch)
+	return ok
 }
 
 // Validate checks bounds and enum values for LocalLLMConfig.
@@ -117,6 +172,12 @@ func (l LocalLLMConfig) Validate() error {
 		return fmt.Errorf("%w: unsupported local_llm.accelerator %q", ErrInvalidConfig, l.Accelerator)
 	}
 	if err := validateShortIdentifier("local_llm.active_model_id", l.ActiveModelID, maxModelNameLen, false); err != nil {
+		return err
+	}
+	if err := validateShortIdentifier("local_llm.ollama_model", l.OllamaModel, maxModelNameLen, false); err != nil {
+		return err
+	}
+	if err := validateShortIdentifier("local_llm.lmstudio_model", l.LMStudioModel, maxModelNameLen, false); err != nil {
 		return err
 	}
 	if len(strings.TrimSpace(l.CustomGGUFPath)) > maxCustomURLLen {

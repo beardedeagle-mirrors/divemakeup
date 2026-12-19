@@ -278,6 +278,12 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 				BaseURL: spCfg.STTBaseURL,
 				Model:   spCfg.STTModel,
 				APIKeyFunc: func() ([]byte, error) {
+					if config.IsLoopbackEndpoint(spCfg.STTBaseURL) {
+						if tok, ok := config.ResolveManagedLocalTokenForURL(spCfg.STTBaseURL); ok {
+							return tok, nil
+						}
+						return nil, nil
+					}
 					var fallbacks []config.SecretKey
 					if vf := config.VendorFallbackSecretKeyForURL(spCfg.STTBaseURL); vf != "" {
 						fallbacks = append(fallbacks, vf)
@@ -302,6 +308,12 @@ func DefaultProviderBuilder(policy config.SessionPolicy, secrets config.SecretRe
 				Voice:   spCfg.TTSVoice,
 				Speed:   spCfg.TTSSpeed,
 				APIKeyFunc: func() ([]byte, error) {
+					if config.IsLoopbackEndpoint(spCfg.TTSBaseURL) {
+						if tok, ok := config.ResolveManagedLocalTokenForURL(spCfg.TTSBaseURL); ok {
+							return tok, nil
+						}
+						return nil, nil
+					}
 					var fallbacks []config.SecretKey
 					if vf := config.VendorFallbackSecretKeyForURL(spCfg.TTSBaseURL); vf != "" {
 						fallbacks = append(fallbacks, vf)
@@ -590,19 +602,16 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 		}
 		fb := config.FallbackSecretKeyForDecision(cfg)
 		secretFn := func() ([]byte, error) {
-			if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-				return tok, nil
+			if config.IsLoopbackEndpoint(ep) {
+				if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
+					return tok, nil
+				}
+				return nil, nil
 			}
 			if secrets == nil {
-				if config.IsLoopbackEndpoint(ep) {
-					return nil, nil
-				}
 				return nil, config.ErrSecretStoreUnsupported
 			}
 			k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyDecisionCustomAPIKey, fb)
-			if err != nil && config.IsSecretMissing(err) && config.IsLoopbackEndpoint(ep) {
-				return nil, nil
-			}
 			return k, err
 		}
 		eng, err := decision.NewStructuredDecisionEngine(decision.StructuredDecisionOptions{
@@ -628,19 +637,16 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 			Model:       cfg.ActiveModel(),
 			SupportsImg: true,
 			SecretFunc: func() ([]byte, error) {
-				if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-					return tok, nil
+				if config.IsLoopbackEndpoint(ep) {
+					if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
+						return tok, nil
+					}
+					return nil, nil
 				}
 				if secrets == nil {
-					if config.IsLoopbackEndpoint(ep) {
-						return nil, nil
-					}
 					return nil, config.ErrSecretStoreUnsupported
 				}
 				k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyDecisionOpenAIAPIKey, fb)
-				if err != nil && config.IsSecretMissing(err) && config.IsLoopbackEndpoint(ep) {
-					return nil, nil
-				}
 				return k, err
 			},
 		})
@@ -662,19 +668,16 @@ func BuildDecisionRouter(cfg config.DecisionConfig, secrets config.SecretReader)
 			Model:       cfg.ActiveModel(),
 			SupportsImg: false,
 			SecretFunc: func() ([]byte, error) {
-				if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
-					return tok, nil
+				if config.IsLoopbackEndpoint(ep) {
+					if tok, ok := config.ResolveManagedLocalTokenForURL(ep); ok {
+						return tok, nil
+					}
+					return nil, nil
 				}
 				if secrets == nil {
-					if config.IsLoopbackEndpoint(ep) {
-						return nil, nil
-					}
 					return nil, config.ErrSecretStoreUnsupported
 				}
 				k, _, err := config.ResolveSecretWithFallback(secrets, config.SecretKeyDecisionJevAPIKey, fb)
-				if err != nil && config.IsSecretMissing(err) && config.IsLoopbackEndpoint(ep) {
-					return nil, nil
-				}
 				return k, err
 			},
 		})
@@ -1103,14 +1106,22 @@ func (c *SessionCore) testProviderConnection(ctx context.Context, cfg config.Con
 
 	if clean.Provider.Active == config.ProviderCustom {
 		var keyBytes []byte
-		if k, _, err := config.ResolveSecretWithFallback(
-			reader,
-			config.SecretKeyCustomAPIKey,
-			config.FallbackSecretKeyForCustomPrimary(clean.Provider),
-		); err == nil {
-			keyBytes = k
-		} else if !config.IsSecretMissing(err) {
-			return 0, err
+		if config.IsLoopbackEndpoint(clean.Provider.CustomBaseURL) {
+			// Codex P0-2 / P1-3: Loopback endpoints may ONLY use the port-bound managed local token.
+			// NEVER send stored cloud secrets OR unsaved cloud drafts from Custom/vendor slots to loopback!
+			if localTok, ok := config.ResolveManagedLocalTokenForURL(clean.Provider.CustomBaseURL); ok {
+				keyBytes = localTok
+			}
+		} else {
+			if k, _, err := config.ResolveSecretWithFallback(
+				reader,
+				config.SecretKeyCustomAPIKey,
+				config.FallbackSecretKeyForCustomPrimary(clean.Provider),
+			); err == nil {
+				keyBytes = k
+			} else if !config.IsSecretMissing(err) {
+				return 0, err
+			}
 		}
 		defer config.ZeroBytes(keyBytes)
 		return customprov.ProbeConnection(probeCtx, clean.Provider.EffectiveCustomProtocol(), clean.Provider.CustomBaseURL, clean.Provider.CustomModel, keyBytes)
@@ -1249,15 +1260,18 @@ func (c *SessionCore) TestRoleEndpointConnection(
 		pr.overlay[draftSlot] = bytes.Clone(draftKey)
 	}
 	var rawKey []byte
-	if localTok, ok := config.ResolveManagedLocalTokenForURL(cleanURL); ok {
-		rawKey = localTok
+	if config.IsLoopbackEndpoint(cleanURL) {
+		// Codex P1-3: Loopback endpoints NEVER receive cloud drafts or keychain secrets.
+		if localTok, ok := config.ResolveManagedLocalTokenForURL(cleanURL); ok {
+			rawKey = localTok
+		}
 	} else {
 		var fallbacks []config.SecretKey
 		if vf := config.VendorFallbackSecretKeyForURL(cleanURL); vf != "" && vf != slot {
 			fallbacks = append(fallbacks, vf)
 		}
 		k, _, kErr := config.ResolveSecretWithFallback(pr, slot, fallbacks...)
-		if kErr != nil && (!config.IsSecretMissing(kErr) || !config.IsLoopbackEndpoint(cleanURL)) {
+		if kErr != nil {
 			return 0, kErr
 		}
 		rawKey = k
@@ -1291,14 +1305,21 @@ func (c *SessionCore) testPlannerConnection(ctx context.Context, cfg config.Conf
 		pr.overlay[draftSlot] = bytes.Clone(trimmedDraft)
 	}
 	var keyBytes []byte
-	if k, _, err := config.ResolveSecretWithFallback(
-		pr,
-		config.SecretKeyPlannerAPIKey,
-		config.FallbackSecretKeyForPlanner(clean.Planner),
-	); err == nil {
-		keyBytes = k
-	} else if !config.IsSecretMissing(err) {
-		return 0, err
+	if config.IsLoopbackEndpoint(clean.Planner.BaseURL) {
+		// Codex P1-3: Loopback endpoints NEVER receive cloud drafts or keychain secrets.
+		if localTok, ok := config.ResolveManagedLocalTokenForURL(clean.Planner.BaseURL); ok {
+			keyBytes = localTok
+		}
+	} else {
+		if k, _, err := config.ResolveSecretWithFallback(
+			pr,
+			config.SecretKeyPlannerAPIKey,
+			config.FallbackSecretKeyForPlanner(clean.Planner),
+		); err == nil {
+			keyBytes = k
+		} else if !config.IsSecretMissing(err) {
+			return 0, err
+		}
 	}
 	defer config.ZeroBytes(keyBytes)
 

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"image"
 	"image/png"
 	"os"
@@ -40,8 +41,8 @@ func TestExportBilingualShowcaseScreenshots(t *testing.T) {
 		// 1. Control Center (920x640) across key tabs
 		langSig := mygoui.NewSignal(item.lang)
 		displays := []DisplayChoice{
-			{ID: "disp-primary", Label: "Built-in Retina (2560x1600)", Primary: true},
-			{ID: "disp-ext", Label: "External 4K (3840x2160)", Primary: false},
+			{ID: "disp-primary", Label: "Built-in Retina Display", Primary: true, Width: 2560, Height: 1600},
+			{ID: "disp-ext", Label: "Studio Display", Primary: false, Width: 5120, Height: 2880},
 		}
 		cfg := config.DefaultConfig()
 		cfg.Provider.Active = config.ProviderQwen
@@ -190,8 +191,8 @@ func TestExportAllLangsShowcaseScreenshots(t *testing.T) {
 
 		langSig := mygoui.NewSignal(item.lang)
 		displays := []DisplayChoice{
-			{ID: "disp-primary", Label: "Built-in Retina (2560x1600)", Primary: true},
-			{ID: "disp-ext", Label: "External 4K (3840x2160)", Primary: false},
+			{ID: "disp-primary", Label: "Built-in Retina Display", Primary: true, Width: 2560, Height: 1600},
+			{ID: "disp-ext", Label: "Studio Display", Primary: false, Width: 5120, Height: 2880},
 		}
 		cfg := config.DefaultConfig()
 		cfg.Provider.Active = config.ProviderQwen
@@ -215,6 +216,18 @@ func TestExportAllLangsShowcaseScreenshots(t *testing.T) {
 			}
 		}
 		st.refreshAllKeyStatuses()
+		st.LocalLLM.SetSnapshot(LocalLLMSnapshot{
+			PackageFlavor:     "thin",
+			LauncherConnected: true,
+			AcceleratorLabel:  "Apple Metal",
+			OllamaReachable:   true,
+			OllamaModels:      []string{"qwen3-vl:4b", "gemma4:e4b"},
+			LMStudioReachable: true,
+			LMStudioModels:    []string{"qwen3-vl-4b-instruct"},
+		})
+		st.LocalLLM.OnDownloadModel = func(_ context.Context, _ string, _ bool) (LocalLLMSnapshot, error) {
+			return LocalLLMSnapshot{}, nil
+		}
 		st.ScreenPermStatus.Set("granted")
 		st.MicPermStatus.Set("granted")
 		st.ShowRestartButton.Set(false)
@@ -267,7 +280,7 @@ func TestExportAllLangsShowcaseScreenshots(t *testing.T) {
 
 		// Replay Timeline
 		repStore := NewReplayStore()
-		repStore.Load("task-v051-1", item.repTitle, []ReplayStep{
+		repStore.Load("task-v052-1", item.repTitle, []ReplayStep{
 			{
 				Seq: 1, ActionID: "a1", ActionKind: "annotate", Summary: item.repSum,
 				Outcome: "verified", Verified: true, LatencyMS: 16.2,
@@ -282,7 +295,7 @@ func TestExportAllLangsShowcaseScreenshots(t *testing.T) {
 		})
 		repState := NewReplayUIState(langSig, repStore)
 		repState.Theme.Set(ThemeLight)
-		repState.TaskHeader.Set(item.repTitle + " (v0.5.1)")
+		repState.TaskHeader.Set(item.repTitle + " (v0.5.2)")
 		repState.ExclusionVerifier = func() bool { return true }
 		repState.OnSuspendSharing = func(string) bool { return true }
 		repState.RefreshFromStore()

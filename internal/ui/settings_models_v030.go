@@ -244,6 +244,11 @@ func (st *SettingsState) changedHostOrigins(cfg config.Config) map[config.Secret
 	for sk, nextOrigin := range nextOrigins {
 		prevOrigin := st.V030.lastHostBySlot[sk]
 		if prevOrigin != "" && nextOrigin != "" && prevOrigin != nextOrigin {
+			// Pi P2-2: Loopback endpoints NEVER read stored cloud keys (Codex P0-2), so switching
+			// to Local Engine must not wipe the user's saved cloud key or advance its remote origin.
+			if config.IsLoopbackEndpoint(nextOrigin) {
+				continue
+			}
 			changed[sk] = nextOrigin
 		}
 	}
@@ -286,6 +291,9 @@ func (st *SettingsState) ClearStaleKeyIfHostChanged(sk config.SecretKey, newURL 
 	}
 	newOrigin := normalizedOriginFromURL(newURL)
 	prevOrigin := st.V030.lastHostBySlot[sk]
+	if config.IsLoopbackEndpoint(newOrigin) {
+		return false, nil
+	}
 	if prevOrigin == "" || newOrigin == "" || prevOrigin == newOrigin {
 		if newOrigin != "" {
 			st.V030.lastHostBySlot[sk] = newOrigin

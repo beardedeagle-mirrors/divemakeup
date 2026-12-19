@@ -45,8 +45,11 @@ func TestV051Batch0CustomPrimaryFitsViewport600AndPresetExpandToggle(t *testing.
 		t.Fatal("expected Test Connection handler to fire at 920x600")
 	}
 
-	// Expand hidden presets chip and verify toggle flips cleanly.
-	if err := tt.Click("更多预设 (+5)"); err != nil {
+	// Local Engine is now a first-class primary provider; Cloud Custom holds 7 cloud presets (3 visible + 4 hidden).
+	if !tt.HasText(v050Label(LangZH, "provider_local_engine")) {
+		t.Fatal("expected first-class Local Engine provider chip on Primary pane")
+	}
+	if err := tt.Click("更多预设 (+4)"); err != nil {
 		t.Fatalf("click expand presets chip: %v", err)
 	}
 	tt.Frame()

@@ -231,10 +231,19 @@ func ApplyProfile(base Config, id ProfileID) Config {
 		cfg.Planner.Enabled = false
 		cfg.Fallback.Enabled = false
 	case ProfileLocalPrivacy:
+		localURL := base.LocalLLM.LoopbackBaseURL()
+		localMode := base.LocalLLM.EffectiveRuntimeMode()
+		localVisModel := base.LocalLLM.EffectiveModelForMode(localMode)
+		localPlanModel := DefaultOllamaPlannerModel
+		if localMode == LocalRuntimeEmbedded {
+			localPlanModel = localVisModel
+		} else if m := strings.TrimSpace(localVisModel); m != "" && m != DefaultOllamaVisionModel {
+			localPlanModel = m
+		}
 		cfg.Provider.Active = ProviderCustom
 		cfg.Provider.CustomProtocol = CustomProtocolOpenAI
-		cfg.Provider.CustomBaseURL = "http://127.0.0.1:11434/v1"
-		cfg.Provider.CustomModel = DefaultOllamaVisionModel
+		cfg.Provider.CustomBaseURL = localURL
+		cfg.Provider.CustomModel = localVisModel
 		cfg.Provider.DisableThinking = true
 		cfg.Provider.AllowOllamaRemote = false
 		cfg.Decision.Strategy = DecisionStrategyLocalFirst
@@ -242,8 +251,8 @@ func ApplyProfile(base Config, id ProfileID) Config {
 		cfg.Decision.VerifyMode = VerifyModeOSOnly
 		cfg.Grounding.Enabled = true
 		cfg.Grounding.Mode = GroundingModeVLMOnly
-		cfg.Grounding.BaseURL = "http://127.0.0.1:11434/v1"
-		cfg.Grounding.Model = DefaultOllamaVisionModel
+		cfg.Grounding.BaseURL = localURL
+		cfg.Grounding.Model = localVisModel
 		cfg.Speech.STTEnabled = true
 		cfg.Speech.STTProvider = SpeechSTTLocalWhisper
 		cfg.Speech.STTBaseURL = DefaultSTTBaseURL
@@ -252,8 +261,8 @@ func ApplyProfile(base Config, id ProfileID) Config {
 		cfg.Speech.TTSProvider = SpeechTTSNone
 		cfg.Planner.Enabled = true
 		cfg.Planner.Protocol = CustomProtocolOpenAI
-		cfg.Planner.BaseURL = "http://127.0.0.1:11434/v1"
-		cfg.Planner.Model = DefaultOllamaPlannerModel
+		cfg.Planner.BaseURL = localURL
+		cfg.Planner.Model = localPlanModel
 		cfg.Planner.DisableThinking = true
 		cfg.Fallback.Enabled = false
 	case ProfileHybridValue:
@@ -349,24 +358,29 @@ func profileFieldsEqual(a, b Config, pid ProfileID) bool {
 			!a.Planner.Enabled &&
 			!a.Fallback.Enabled
 	case ProfileLocalPrivacy:
+		// Codex P1-5: recognize both current LocalLLM runtime loopback URL and legacy :11434/:18492
+		// local-privacy profiles without silently rewriting persisted legacy configs on load.
+		_, primManaged := a.LocalLLM.MatchManagedLocalMode(a.Provider.CustomBaseURL)
+		_, grdManaged := a.LocalLLM.MatchManagedLocalMode(a.Grounding.BaseURL)
+		_, planManaged := a.LocalLLM.MatchManagedLocalMode(a.Planner.BaseURL)
+		sameLocalURL := strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.Provider.CustomBaseURL), "/"), strings.TrimRight(strings.TrimSpace(a.Grounding.BaseURL), "/")) &&
+			strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.Provider.CustomBaseURL), "/"), strings.TrimRight(strings.TrimSpace(a.Planner.BaseURL), "/"))
 		return a.Provider.EffectiveCustomProtocol() == b.Provider.EffectiveCustomProtocol() &&
-			strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.Provider.CustomBaseURL), "/"), strings.TrimRight(b.Provider.CustomBaseURL, "/")) &&
-			strings.TrimSpace(a.Provider.CustomModel) == b.Provider.CustomModel &&
+			primManaged && grdManaged && planManaged && sameLocalURL &&
+			strings.TrimSpace(a.Provider.CustomModel) != "" &&
 			a.Provider.DisableThinking == b.Provider.DisableThinking &&
 			a.Decision.EffectiveBackend() == DecisionBackendLocal &&
 			a.Decision.EffectiveVerifyMode() == VerifyModeOSOnly &&
 			a.Grounding.Enabled &&
 			a.Grounding.EffectiveMode() == b.Grounding.EffectiveMode() &&
-			strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.Grounding.BaseURL), "/"), strings.TrimRight(b.Grounding.BaseURL, "/")) &&
-			strings.TrimSpace(a.Grounding.Model) == b.Grounding.Model &&
+			strings.TrimSpace(a.Grounding.Model) != "" &&
 			a.Speech.STTEnabled &&
 			a.Speech.EffectiveSTTProvider() == SpeechSTTLocalWhisper &&
 			IsLoopbackEndpoint(a.Speech.STTBaseURL) &&
 			(!a.Speech.TTSEnabled || (a.Speech.EffectiveTTSProvider() == SpeechTTSLocalHTTP && IsLoopbackEndpoint(a.Speech.TTSBaseURL))) &&
 			a.Planner.Enabled &&
 			a.Planner.EffectiveProtocol() == b.Planner.EffectiveProtocol() &&
-			strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.Planner.BaseURL), "/"), strings.TrimRight(b.Planner.BaseURL, "/")) &&
-			strings.TrimSpace(a.Planner.Model) == b.Planner.Model &&
+			strings.TrimSpace(a.Planner.Model) != "" &&
 			!a.Fallback.Enabled
 	case ProfileHybridValue:
 		return a.Provider.ActiveModel() == b.Provider.ActiveModel() &&

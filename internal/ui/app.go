@@ -1850,9 +1850,15 @@ func (a *DesktopApp) Run() error {
 				})
 				lbl := strings.TrimSpace(d.Label)
 				if lbl == "" {
-					lbl = fmt.Sprintf("Display %s (%dx%d)", did, d.Bounds.Width, d.Bounds.Height)
+					lbl = fmt.Sprintf("Display %s", did)
 				}
-				choices = append(choices, DisplayChoice{ID: did, Label: lbl, Primary: d.Primary})
+				choices = append(choices, DisplayChoice{
+					ID:      did,
+					Label:   lbl,
+					Primary: d.Primary,
+					Width:   d.Bounds.Width,
+					Height:  d.Bounds.Height,
+				})
 			}
 
 			a.Core.HandleDisplaysChanged(geoms)

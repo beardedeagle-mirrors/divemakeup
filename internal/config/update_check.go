@@ -220,11 +220,11 @@ func CheckLatestReleaseWithTransport(ctx context.Context, currentVersion string,
 		apiURL = OfficialReleaseAPIURL
 	}
 	if err := ValidateReleaseAPIURL(apiURL); err != nil {
-		res.Error = err.Error()
+		res.Error = "update_err:disallowed_url"
 		return res
 	}
 	if _, err := parseStrictSemver(cur); err != nil {
-		res.Error = err.Error()
+		res.Error = "update_err:invalid_version"
 		return res
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)

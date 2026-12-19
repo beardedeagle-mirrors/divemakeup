@@ -597,8 +597,11 @@ func TestV050BeginnerWalkthroughEndToEnd(t *testing.T) {
 	if st.ModelsSub.Get() != ModelsSubLocalEngine {
 		t.Fatalf("expected ModelsSubLocalEngine after clicking beginner local CTA, got %v", st.ModelsSub.Get())
 	}
-	if !ttSet.HasText(v050Label(LangZH, "local_quickstart_steps")) || !ttSet.HasText(v050Label(LangZH, "local_accel_auto")) {
-		t.Fatal("Built-in Local Engine pane must show 3-step beginner quickstart & Auto GPU toggle")
+	if !ttSet.HasText(v050Label(LangZH, "local_rt_embedded")) ||
+		!ttSet.HasText(v050Label(LangZH, "local_rt_ollama")) ||
+		!ttSet.HasText(v050Label(LangZH, "local_rt_lmstudio")) ||
+		!ttSet.HasText(v050Label(LangZH, "local_accel_auto")) {
+		t.Fatal("Local Engine pane must show unified Built-in / Ollama / LM Studio runtime switcher & Auto GPU toggle")
 	}
 	imgLocal := rasterizeFrame(t, ttSet, 960, 660)
 

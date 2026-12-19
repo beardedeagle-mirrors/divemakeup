@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -1179,24 +1180,17 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 		purpleCard bool
 	}
 
-	// Live summary values for each rail entry
+	// Live summary values for each rail entry (calm, low-noise visual hierarchy; v0.5.2)
 	provID := config.ProviderID(signalStr(state.Provider))
 	primModel := primaryActiveModelSummary(state, c)
 	primKeySt := state.effectivePrimaryKeyStatus()
-	primStatus := v050Label(lang, "key_status_saved_short")
-	primTone := "ok"
-	if provID == config.ProviderMock {
-		primStatus = profileLabel(lang, string(config.ProfileOfflineTutor))
-		primTone = "muted"
-	} else if provID == config.ProviderCustom && config.IsLoopbackEndpoint(signalStr(state.CustomBaseURL)) {
-		primStatus = profileLabel(lang, string(config.ProfileLocalPrivacy))
-		primTone = "purple"
-	} else if primKeySt.Kind == credUnavailable {
-		primStatus = modelsV042Label(lang, "key_unavailable")
-		primTone = "warn"
-	} else if !primKeySt.HasKey() {
-		primStatus = v050Label(lang, "key_status_need_short")
-		primTone = "warn"
+	isPrimLocal := provID == config.ProviderCustom && config.IsLoopbackEndpoint(signalStr(state.CustomBaseURL))
+	if provID != config.ProviderMock && !isPrimLocal {
+		if primKeySt.Kind == credUnavailable {
+			primModel = primModel + " · " + modelsV042Label(lang, "key_unavailable")
+		} else if !primKeySt.HasKey() {
+			primModel = primModel + " · " + v050Label(lang, "key_status_need_short")
+		}
 	}
 
 	decActive := state.isCloudDecisionActive()
@@ -1251,22 +1245,20 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 		spSub = strings.Join(parts, " + ")
 	}
 
-	locSnap := state.LocalLLM.Snapshot()
-	locBadge := v050Label(lang, "local_flavor_thin_short")
-	locTone := "purple"
-	if locSnap.Running {
+	locMode := state.LocalLLM.EffectiveMode()
+	_, locModel, locOnline := state.LocalLLM.ResolvedEndpointAndModel(locMode)
+	locBadge := localRuntimeShortLabel(lang, locMode)
+	locTone := "muted"
+	if locOnline {
 		locBadge = v050Label(lang, "local_running")
-		locTone = "ok"
-	} else if locSnap.PackageFlavor == "bundled" {
-		locBadge = v050Label(lang, "local_flavor_bundled_short")
-	}
-	locSub := config.DefaultOllamaVisionModel
-	if locSnap.LoadedModelID != "" {
-		locSub = locSnap.LoadedModelID
-	} else if state.LocalLLM != nil {
-		if spec, ok := config.LookupLocalModel(state.LocalLLM.ActiveModelID.Get()); ok {
-			locSub = spec.ServedModelName
+		if locMode != config.LocalRuntimeEmbedded {
+			locBadge = v050Label(lang, "local_connected")
 		}
+		locTone = "ok"
+	}
+	locSub := localRuntimeShortLabel(lang, locMode)
+	if locModel != "" {
+		locSub = locSub + " · " + locModel
 	}
 
 	savedCnt := state.savedVendorCount()
@@ -1276,10 +1268,6 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 		bg := tokSurface
 		borderCol := tokBorder
 		borderW := float32(1)
-		if it.purpleCard {
-			bg = s.LightDark(s.Hex("#FAF5FF"), s.RGBA(124, 58, 237, 0.12))
-			borderCol = s.LightDark(s.Hex("#E9D5FF"), s.RGBA(167, 139, 250, 0.30))
-		}
 		if isSel {
 			bg = s.LightDark(s.Hex("#F5F9FF"), s.RGBA(37, 99, 235, 0.16))
 			borderCol = tokAccent
@@ -1287,8 +1275,8 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 		}
 		cardSt := s.Of(
 			s.Width(s.Fill),
-			s.Padding(s.Pad(5, 9)),
-			s.Gap(1),
+			s.Padding(s.Pad(6, 10)),
+			s.Gap(2),
 			s.Radius(10),
 			s.Background(bg),
 			s.BorderWidth(borderW),
@@ -1344,35 +1332,29 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 				titleCol := tokInkPrimary
 				if isSel {
 					titleCol = tokAccent
-				} else if it.purpleCard {
-					titleCol = s.LightDark(s.Hex("#6D28D9"), s.Hex("#C4B5FD"))
 				}
 				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
-					ui.Text(it.title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(titleCol), s.NoWrap(true))
+					ui.Text(it.title).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(titleCol), s.NoWrap(true))
 				})
-				renderTinyBadge(it.badge, it.badgeTone)
+				if it.badge != "" {
+					renderTinyBadge(it.badge, it.badgeTone)
+				}
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
-					ui.Text(it.subtext).Style(s.FontSize(11), s.TextColor(tokInkMuted), s.NoWrap(true))
-				})
-				if it.secondPill != "" {
-					renderTinyBadge(it.secondPill, primTone)
-				}
+			ui.Box().Style(s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
+				ui.Text(it.subtext).Style(s.FontSize(11), s.TextColor(tokInkMuted), s.NoWrap(true))
 			})
 		})
 	}
 
-	ui.Column().Style(s.Width(212), s.NoShrink(true), s.Gap(3)).Children(func() {
+	ui.Column().Style(s.Width(212), s.NoShrink(true), s.Gap(4)).Children(func() {
 		railSectionHeader(v050Label(lang, "sec_required"))
 		renderItem(railItem{
-			tab:        ModelsSubRealtime,
-			title:      v050Label(lang, "rail_primary"),
-			accessLbl:  modelsV042Label(lang, "tab_primary"),
-			subtext:    primModel,
-			badge:      v050Label(lang, "badge_required"),
-			badgeTone:  "required",
-			secondPill: primStatus,
+			tab:       ModelsSubRealtime,
+			title:     v050Label(lang, "rail_primary"),
+			accessLbl: modelsV042Label(lang, "tab_primary"),
+			subtext:   primModel,
+			badge:     v050Label(lang, "badge_required"),
+			badgeTone: "required",
 		})
 
 		railSectionHeader(v050Label(lang, "sec_optional"))
@@ -1411,23 +1393,37 @@ func renderMasterRail(ctx *ui.Context, state *SettingsState, lang Language, c Co
 
 		railSectionHeader(v050Label(lang, "sec_engine_keys"))
 		renderItem(railItem{
-			tab:        ModelsSubLocalEngine,
-			title:      v050Label(lang, "rail_local_engine"),
-			accessLbl:  v050Label(lang, "rail_local_engine"),
-			subtext:    locSub,
-			badge:      locBadge,
-			badgeTone:  locTone,
-			purpleCard: true,
+			tab:       ModelsSubLocalEngine,
+			title:     v050Label(lang, "rail_local_engine"),
+			accessLbl: v050Label(lang, "rail_local_engine"),
+			subtext:   locSub,
+			badge:     locBadge,
+			badgeTone: locTone,
 		})
+		keyBadgeTone := "muted"
+		if savedCnt > 0 {
+			keyBadgeTone = "ok"
+		}
 		renderItem(railItem{
 			tab:       ModelsSubKeys,
 			title:     v050Label(lang, "rail_key_vault"),
 			accessLbl: modelsV042Label(lang, "tab_keys"),
 			subtext:   v050Label(lang, "rail_key_vault_sub"),
 			badge:     fmt.Sprintf(v050Label(lang, "key_count_fmt"), savedCnt),
-			badgeTone: "ok",
+			badgeTone: keyBadgeTone,
 		})
 	})
+}
+
+func localRuntimeShortLabel(lang Language, mode config.LocalRuntimeMode) string {
+	switch mode {
+	case config.LocalRuntimeOllama:
+		return v050Label(lang, "local_rt_ollama")
+	case config.LocalRuntimeLMStudio:
+		return v050Label(lang, "local_rt_lmstudio")
+	default:
+		return v050Label(lang, "local_rt_embedded")
+	}
 }
 
 func renderTinyBadge(text, tone string) {
@@ -1514,116 +1510,163 @@ func decisionActiveModelSummary(st *SettingsState) string {
 // Detail Pane 1: Primary Model (REQUIRED)
 // ============================================================================
 func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
-	ui.Column().Style(styleCard, s.Padding(s.Pad(9, 13)), s.Gap(5)).Children(func() {
+	ui.Column().Style(styleCard, s.Padding(s.Pad(10, 14)), s.Gap(6)).Children(func() {
 		// Header with explicit REQUIRED badge
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(v050Label(lang, "rail_primary")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
 			renderTinyBadge(v050Label(lang, "badge_required"), "required")
 			ui.Spacer()
 		})
-		ui.Text(v050Label(lang, "primary_desc")).Style(s.FontSize(11), s.TextColor(tokInkMuted))
+		ui.Text(v050Label(lang, "primary_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
 
-		// Provider selection cards (5 choices)
+		// Unified Tier-1 Provider Selector Row (first-class Local Engine + consistent chip heights)
 		activeProv := config.ProviderID(signalStr(state.Provider))
+		inLocalView := activeProv == config.ProviderCustom && state.PrimaryLocalMode != nil && state.PrimaryLocalMode.Get()
 		type provItem struct {
-			id    config.ProviderID
-			label string
-			sub   string
+			id      string
+			label   string
+			sel     bool
+			onClick func()
+		}
+		selectNonLocal := func(pid config.ProviderID) {
+			if state.PrimaryLocalMode != nil {
+				state.PrimaryLocalMode.Set(false)
+			}
+			state.Provider.Set(string(pid))
+			state.setConnResult("", false)
+			state.refreshAllKeyStatuses()
 		}
 		provs := []provItem{
-			{config.ProviderQwen, c.ProviderQwenName, "qwen3.8-omni"},
-			{config.ProviderGemini, c.ProviderGeminiName, "gemini-4-live"},
-			{config.ProviderOpenAI, c.ProviderOpenAIName, "gpt-realtime-2.1"},
-			{config.ProviderDoubao, v050Label(lang, "provider_doubao_name"), "1.3.0.0"},
-			{config.ProviderCustom, c.ProviderCustomName, "DeepSeek / Claude / Local"},
-			{config.ProviderMock, c.ProviderMockName, c.ProviderOfflineNote},
+			{"qwen", c.ProviderQwenName, activeProv == config.ProviderQwen, func() { selectNonLocal(config.ProviderQwen) }},
+			{"gemini", c.ProviderGeminiName, activeProv == config.ProviderGemini, func() { selectNonLocal(config.ProviderGemini) }},
+			{"openai", c.ProviderOpenAIName, activeProv == config.ProviderOpenAI, func() { selectNonLocal(config.ProviderOpenAI) }},
+			{"doubao", v050Label(lang, "provider_doubao_name"), activeProv == config.ProviderDoubao, func() { selectNonLocal(config.ProviderDoubao) }},
+			{"custom", c.ProviderCustomName, activeProv == config.ProviderCustom && !inLocalView, func() { state.SelectPrimaryCustomCloud() }},
+			{"local", v050Label(lang, "provider_local_engine"), inLocalView, func() {
+				state.SelectPrimaryLocalEngine(state.LocalLLM.EffectiveMode())
+			}},
+			{"mock", c.ProviderMockName, activeProv == config.ProviderMock, func() { selectNonLocal(config.ProviderMock) }},
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+		renderSelectorChipWithAccess := func(text, accessLabel string, selected bool, onClick func()) {
+			bg := tokSurface
+			fg := tokInkSecondary
+			bd := tokBorder
+			wt := s.Medium
+			if selected {
+				bg = tokAccentSoft
+				fg = tokAccent
+				bd = tokAccent
+				wt = s.Semibold
+			}
+			ui.Row().Style(
+				s.Padding(s.Pad(4, 9)),
+				s.Radius(999),
+				s.Background(bg),
+				s.BorderWidth(1),
+				s.BorderColor(bd),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.BorderColor(tokAccent)),
+			).Label(accessLabel).AccessSelected(selected).OnClick(onClick).Children(func() {
+				ui.Text(text).Style(s.FontSize(12), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
+				if selected {
+					ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(tokAccent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Label("selected-check").AccessHidden(true).Children(func() {
+						ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(s.Hex("#FFFFFF")))
+					})
+				}
+			})
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 			for _, pr := range provs {
 				p := pr
-				sel := activeProv == p.id
-				bg := tokSurface
-				fg := tokInkSecondary
-				bd := tokBorder
-				wt := s.Medium
-				if sel {
-					bg = tokAccentSoft
-					fg = tokAccent
-					bd = tokAccent
-					wt = s.Semibold
+				if p.id == "local" {
+					renderSelectorChipWithAccess(p.label, modelsV042Label(lang, "tab_primary")+" · "+p.label, p.sel, p.onClick)
+					continue
 				}
-				ui.Row().Style(
-					s.Padding(s.Pad(4, 8)),
-					s.Radius(999),
-					s.Background(bg),
-					s.BorderWidth(1),
-					s.BorderColor(bd),
-					s.Align(s.Center),
-					s.Gap(4),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.BorderColor(tokAccent)),
-				).Label(p.label).AccessSelected(sel).OnClick(func() {
-					state.Provider.Set(string(p.id))
-					state.setConnResult("", false)
-					state.refreshAllKeyStatuses()
-				}).Children(func() {
-					ui.Text(p.label).Style(s.FontSize(11.5), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
-					if sel {
-						ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(tokAccent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Label("selected-check").AccessHidden(true).Children(func() {
-							ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(s.Hex("#FFFFFF")))
-						})
-					}
-				})
+				renderSelectorChip(p.label, p.sel, p.onClick)
 			}
 		})
 
 		// Provider-specific model ID (ALWAYS customizable!) + Region / Base URL / Protocol
-		switch activeProv {
-		case config.ProviderQwen:
+		switch {
+		case activeProv == config.ProviderQwen:
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 				ui.Text(c.SettingsQwenRegion).Style(styleBodyLabel)
 				ui.Spacer()
-				renderSegmentedControl([]struct{ Value, Label string }{
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
 					{string(config.QwenRegionCN), c.RegionCNLabel},
 					{string(config.QwenRegionIntl), c.RegionIntlLabel},
 				}, signalStr(state.QwenRegion), func(val string) {
 					state.QwenRegion.Set(val)
 				})
 			})
-			renderModelVersionWithChips(c.SettingsModelVersion, state.QwenModel, config.DefaultQwenModel, []string{
-				"qwen3.8-omni-flash-realtime",
-				"qwen3.6-omni-realtime",
-			})
+			renderModelVersionWithChips(c.SettingsModelVersion, state.QwenModel, config.DefaultQwenModel, config.QwenRealtimePresets())
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 				ui.Text(c.SettingsWorkspaceID).Style(styleBodyLabel)
 				ui.TextInput(state.WorkspaceID).Placeholder(c.SettingsWorkspaceOptional).Style(ccInputStyle, s.Grow(1)).Label(c.SettingsWorkspaceID)
 			})
-		case config.ProviderGemini:
-			renderModelVersionWithChips(c.SettingsModelVersion, state.GeminiModel, config.DefaultGeminiModel, []string{
-				"gemini-4-live",
-				"gemini-3.8-live",
-			})
-		case config.ProviderOpenAI:
-			renderModelVersionWithChips(c.SettingsModelVersion, state.OpenAIModel, config.DefaultOpenAIModel, []string{
-				"gpt-realtime-2.1",
-				"gpt-realtime-2.1-mini",
-				"gpt-live-1.1",
-			})
-		case config.ProviderDoubao:
-			renderModelVersionWithChips(c.SettingsModelVersion, state.DoubaoModel, config.DefaultDoubaoModel, []string{
-				"1.3.0.0",
-			})
+		case activeProv == config.ProviderGemini:
+			renderModelVersionWithChips(c.SettingsModelVersion, state.GeminiModel, config.DefaultGeminiModel, config.GeminiRealtimePresets())
+		case activeProv == config.ProviderOpenAI:
+			renderModelVersionWithChips(c.SettingsModelVersion, state.OpenAIModel, config.DefaultOpenAIModel, config.OpenAIRealtimePresets())
+		case activeProv == config.ProviderDoubao:
+			renderModelVersionWithChips(c.SettingsModelVersion, state.DoubaoModel, config.DefaultDoubaoModel, config.DoubaoRealtimePresets())
 			if state.DoubaoVoice != nil {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(modelsV042Label(lang, "field_voice")).Style(styleBodyLabel)
 					ui.TextInput(state.DoubaoVoice).Placeholder(config.DefaultDoubaoVoice).Style(ccInputStyle, s.Grow(1)).Label("Doubao · " + modelsV042Label(lang, "field_voice"))
 				})
 			}
-		case config.ProviderCustom:
+		case inLocalView:
+			// Unified Local Engine sub-selector (Built-in | Ollama | LM Studio) right inside Primary!
+			// Pi P1-2: derive active segment directly from Primary's actual CustomBaseURL so it can never
+			// drift out of sync with LocalLLM.RuntimeMode or other roles.
+			curMode, okMode := state.currentLocalLLMConfig().MatchManagedLocalMode(signalStr(state.CustomBaseURL))
+			if !okMode {
+				curMode = state.LocalLLM.EffectiveMode()
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
+					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
+					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
+					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
+				}, string(curMode), func(val string) {
+					state.SelectPrimaryLocalEngine(config.LocalRuntimeMode(val))
+				})
+				ui.Spacer()
+				manageLbl := v050Label(lang, "local_manage_link")
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(manageLbl).OnClick(func() {
+					if state.ModelsSub != nil {
+						state.ModelsSub.Set(ModelsSubLocalEngine)
+					}
+				}).Children(func() {
+					ui.Text(manageLbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+				})
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(c.SettingsCustomBaseURL).Style(styleMutedCaption)
+					ui.TextInput(state.CustomBaseURL).Placeholder(state.LocalLLM.Snapshot().LoopbackBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsCustomBaseURL)
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
+					ui.TextInput(state.CustomModel).Placeholder(config.DefaultOllamaVisionModel).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsModelVersion)
+				})
+			})
+		case activeProv == config.ProviderCustom:
 			ui.Dynamic(func() {
 				curURL := strings.TrimRight(strings.TrimSpace(signalStr(state.CustomBaseURL)), "/")
 				curMod := strings.TrimSpace(signalStr(state.CustomModel))
-				allPresets := CustomModelPresets(c)
+				rawPresets := CustomModelPresets(c)
+				allPresets := make([]CustomModelPreset, 0, len(rawPresets))
+				for _, pr := range rawPresets {
+					// Cloud Custom pane excludes legacy Ollama preset (now unified under top-level Local Engine).
+					if config.IsLoopbackEndpoint(pr.BaseURL) {
+						continue
+					}
+					allPresets = append(allPresets, pr)
+				}
 				expanded := state.ShowMoreCustomPresets != nil && state.ShowMoreCustomPresets.Get()
 				const collapsedLimit = 3
 				visible := allPresets
@@ -1631,7 +1674,6 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 				if !expanded && len(allPresets) > collapsedLimit {
 					visible = make([]CustomModelPreset, 0, collapsedLimit+1)
 					visible = append(visible, allPresets[:collapsedLimit]...)
-					// Always surface the currently selected preset if it lives beyond the first 3.
 					for _, pr := range allPresets[collapsedLimit:] {
 						if strings.EqualFold(curURL, pr.BaseURL) && strings.EqualFold(curMod, pr.Model) {
 							visible = append(visible, pr)
@@ -1640,11 +1682,12 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 						}
 					}
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 					for _, pr := range visible {
 						p := pr
 						sel := strings.EqualFold(curURL, p.BaseURL) && strings.EqualFold(curMod, p.Model)
-						renderPresetChipStyled(p.Label, sel, false, func() {
+						isFree := p.ID == "gemini_free" || p.ID == "siliconflow"
+						renderPresetChipStyled(p.Label, sel, isFree, func() {
 							state.ApplyCustomPreset(p)
 						})
 					}
@@ -1664,7 +1707,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 				renderCompactSegmentedControl([]struct{ Value, Label string }{
-					{string(config.CustomProtocolOpenAI), c.ProtocolOpenAILabel},
+					{string(config.CustomProtocolOpenAI), v050Label(lang, "tts_openai_compat")},
 					{string(config.CustomProtocolOpenAIResponses), v050Label(lang, "protocol_openai_responses")},
 					{string(config.CustomProtocolAnthropic), c.ProtocolAnthropicLabel},
 				}, signalStr(state.CustomProtocol), func(val string) {
@@ -1688,9 +1731,8 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 					ui.TextInput(state.CustomModel).Placeholder(config.DefaultCustomModel).Style(ccInputStyle, s.Width(s.Fill)).Label(c.SettingsModelVersion)
 				})
 			})
-		case config.ProviderMock:
+		case activeProv == config.ProviderMock:
 			ui.Text(c.ProviderOfflineNote).Style(styleBodySub)
-			// Beginner-friendly 1-click starter CTAs right inside default offline landing card
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Padding(s.Pad(4, 0, 0, 0))).Children(func() {
 				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "beginner_try_free_cloud")).OnClick(func() {
 					state.ApplyProfilePreset(config.ProfileFreeCloud)
@@ -1740,7 +1782,7 @@ func renderPrimaryDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 // ============================================================================
 func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
 	decRole := modelsV042Label(lang, "role_decision_title")
-	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 15)), s.Gap(8)).Children(func() {
+	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 16)), s.Gap(9)).Children(func() {
 		// Header with Optional badge + Cloud Assist Switch
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(v050Label(lang, "rail_decision")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
@@ -1763,7 +1805,7 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 			return
 		}
 
-		// Visual Side-by-Side Routing Strategy Explanation Cards (Solves User Issue #2!)
+		// Visual Side-by-Side Routing Strategy Explanation Cards
 		curStrat := config.DecisionStrategy(signalStr(state.DecisionStrategy))
 		if curStrat == config.DecisionStrategyLocalOnly {
 			curStrat = config.DecisionStrategyLocalFirst
@@ -1787,22 +1829,27 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 			)
 		})
 
-		// Explicit Backend Selector (supports arbitrary Custom OpenAI-compat, Gemini, OpenAI, Clef, OpenRouter Jev)
+		// Unified Tier-1 Backend Selector (localized, consistent height)
 		curBackend := config.DecisionBackend(signalStr(state.DecisionBackend))
 		curModel := decisionActiveModelSummary(state)
+		curStructURL := signalStr(state.DecisionStructuredURL)
+		locCfg := state.currentLocalLLMConfig()
+		matchedLocalMode, isManagedLocalDec := locCfg.MatchManagedLocalMode(curStructURL)
+		isLocalDecActive := curBackend == config.DecisionBackendStructured && isManagedLocalDec
+
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(5)).Children(func() {
 			for _, b := range []struct {
 				id    config.DecisionBackend
 				label string
 			}{
 				{config.DecisionBackendGemini, c.DecisionGeminiName},
-				{config.DecisionBackendOpenAI, "OpenAI Decisions"},
+				{config.DecisionBackendOpenAI, v050Label(lang, "dec_backend_openai")},
 				{config.DecisionBackendClef, c.DecisionClefName},
-				{config.DecisionBackendJev, "OpenRouter Jev"},
+				{config.DecisionBackendJev, v050Label(lang, "dec_backend_jev")},
 				{config.DecisionBackendStructured, c.DecisionStructuredName},
 			} {
 				bo := b
-				renderCompactChip(bo.label, curBackend == bo.id, func() {
+				renderSelectorChip(bo.label, curBackend == bo.id, func() {
 					state.DecisionBackend.Set(string(bo.id))
 					state.setDecisionConnResult("", false)
 					state.refreshAllKeyStatuses()
@@ -1810,13 +1857,49 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 			}
 		})
 
-		// 12+ Curated 2026 Decision Presets (including Free Tier + Jev + Local; Solves User Issue #5!)
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(v050Label(lang, "decision_presets_label")).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(tokInkMuted))
+		// Decluttered Tier-2 Presets: Unified Local Engine + Top Cloud Presets + Expand Toggle
+		ui.Dynamic(func() {
+			allCloud := make([]config.DecisionPresetEntry, 0, 12)
+			for _, pr := range config.DecisionPresets() {
+				if pr.Local {
+					continue
+				}
+				allCloud = append(allCloud, pr)
+			}
+			// Prioritize popular choices first so DeepSeek Flash & Cloudflare Clef Flash stay front-and-center.
+			prioritized := make([]config.DecisionPresetEntry, 0, len(allCloud))
+			rest := make([]config.DecisionPresetEntry, 0, len(allCloud))
+			for _, pr := range allCloud {
+				switch pr.ID {
+				case "deepseek_flash", "clef_flash", "gemini_dec2":
+					prioritized = append(prioritized, pr)
+				default:
+					rest = append(rest, pr)
+				}
+			}
+			ordered := append(prioritized, rest...)
+			expanded := state.ShowMoreDecisionPresets != nil && state.ShowMoreDecisionPresets.Get()
+			const collapsedLimit = 3
+			visible := ordered
+			hiddenCount := 0
+			if !expanded && len(ordered) > collapsedLimit {
+				visible = make([]config.DecisionPresetEntry, 0, collapsedLimit+1)
+				visible = append(visible, ordered[:collapsedLimit]...)
+				for _, pr := range ordered[collapsedLimit:] {
+					if curBackend == pr.Backend && strings.EqualFold(curModel, pr.Model) {
+						visible = append(visible, pr)
+					} else {
+						hiddenCount++
+					}
+				}
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
-				for _, pr := range config.DecisionPresets() {
+				renderPresetChipLabeled(v050Label(lang, "provider_local_engine"), decRole+" · "+v050Label(lang, "provider_local_engine"), isLocalDecActive, false, func() {
+					state.ApplyLocalEngineToRole("decision", state.LocalLLM.EffectiveMode())
+				})
+				for _, pr := range visible {
 					p := pr
-					sel := curBackend == p.Backend && strings.EqualFold(curModel, p.Model)
+					sel := !isLocalDecActive && curBackend == p.Backend && strings.EqualFold(curModel, p.Model)
 					lbl := p.Label
 					if p.FreeTier {
 						lbl = p.Label + " · " + v050Label(lang, "badge_free")
@@ -1847,10 +1930,34 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 						state.refreshAllKeyStatuses()
 					})
 				}
+				if state.ShowMoreDecisionPresets != nil && len(ordered) > collapsedLimit {
+					if !expanded && hiddenCount > 0 {
+						toggleLbl := fmt.Sprintf("%s (+%d)", v050Label(lang, "more_presets"), hiddenCount)
+						renderPresetChipStyled(toggleLbl, false, false, func() {
+							state.ShowMoreDecisionPresets.Set(true)
+						})
+					} else if expanded {
+						renderPresetChipStyled(v050Label(lang, "less_presets"), false, false, func() {
+							state.ShowMoreDecisionPresets.Set(false)
+						})
+					}
+				}
 			})
 		})
 
-		// Editable Model ID & Endpoint fields for EVERY Decision backend (Solves User Issue #4!)
+		if isLocalDecActive {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
+					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
+					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
+					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
+				}, string(matchedLocalMode), func(val string) {
+					state.ApplyLocalEngineToRole("decision", config.LocalRuntimeMode(val))
+				})
+			})
+		}
+
+		// Editable Model ID & Endpoint fields for EVERY Decision backend
 		switch curBackend {
 		case config.DecisionBackendGemini:
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
@@ -1873,10 +1980,7 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 				ui.Text(c.DecisionClefAccountID).Style(styleBodyLabel)
 				ui.TextInput(state.DecisionClefAccountID).Placeholder("32-hex Cloudflare Account ID").Style(ccInputStyle, s.Grow(1)).Label(c.DecisionClefAccountID)
 			})
-			renderModelVersionWithChips(decRole+" · "+c.SettingsModelVersion, state.DecisionClefModel, config.DefaultDecisionClefModel, []string{
-				"@cf/cloudflare/clef-flash",
-				"@cf/cloudflare/clef-2",
-			})
+			renderModelVersionWithChips(decRole+" · "+c.SettingsModelVersion, state.DecisionClefModel, config.DefaultDecisionClefModel, config.ClefDecisionPresets())
 		case config.DecisionBackendJev:
 			if state.V030 != nil {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -1889,13 +1993,15 @@ func renderDecisionDetailPane(ctx *ui.Context, state *SettingsState, lang Langua
 				})
 			}
 		case config.DecisionBackendStructured:
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Text(c.SettingsCustomBaseURL).Style(styleBodyLabel)
-				ui.TextInput(state.DecisionStructuredURL).Placeholder(config.DefaultDecisionStructuredURL).Style(ccInputStyle, s.Grow(1)).Label(decRole + " · " + c.SettingsCustomBaseURL)
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Text(c.SettingsModelVersion).Style(styleBodyLabel)
-				ui.TextInput(state.DecisionStructuredModel).Placeholder(config.DefaultDecisionStructuredModel).Style(ccInputStyle, s.Grow(1)).Label(decRole + " · " + c.SettingsModelVersion)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(c.SettingsCustomBaseURL).Style(styleMutedCaption)
+					ui.TextInput(state.DecisionStructuredURL).Placeholder(config.DefaultDecisionStructuredURL).Style(ccInputStyle, s.Width(s.Fill)).Label(decRole + " · " + c.SettingsCustomBaseURL)
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(c.SettingsModelVersion).Style(styleMutedCaption)
+					ui.TextInput(state.DecisionStructuredModel).Placeholder(config.DefaultDecisionStructuredModel).Style(ccInputStyle, s.Width(s.Fill)).Label(decRole + " · " + c.SettingsModelVersion)
+				})
 			})
 		}
 
@@ -1964,14 +2070,14 @@ func renderStrategyExplainCard(title, tag, desc string, selected bool, tagTone s
 // ============================================================================
 func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
 	plannerRole := modelsV042Label(lang, "role_planner_title")
-	ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 16)), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(v050Label(lang, "rail_planner")).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
+			ui.Text(v050Label(lang, "rail_planner")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
 			renderTinyBadge(v050Label(lang, "badge_optional"), "muted")
 			ui.Spacer()
 			ui.Switch(state.PlannerEnabled, "").Label(plannerRole)
 		})
-		ui.Text(v050Label(lang, "planner_desc")).Style(styleMutedCaption)
+		ui.Text(v050Label(lang, "planner_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
 
 		if state.PlannerEnabled == nil || !state.PlannerEnabled.Get() {
 			renderGlacierDivider()
@@ -1981,32 +2087,49 @@ func renderPlannerDetailPane(ctx *ui.Context, state *SettingsState, lang Languag
 
 		renderGlacierDivider()
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Text(v050Label(lang, "quick_presets_hint")).Style(styleMutedCaption)
-			curURL := strings.TrimRight(strings.TrimSpace(signalStr(state.PlannerBaseURL)), "/")
-			curMod := strings.TrimSpace(signalStr(state.PlannerModel))
-			ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-				for _, pr := range PlannerPresets(c) {
-					p := pr
-					sel := strings.EqualFold(curURL, p.BaseURL) && strings.EqualFold(curMod, p.Model)
-					isFree := p.ID == "gemini_free" || p.ID == "siliconflow"
-					renderPresetChipStyled(p.Label, sel, isFree, func() {
-						state.ApplyPlannerPreset(p)
-					})
-				}
+		curURL := strings.TrimRight(strings.TrimSpace(signalStr(state.PlannerBaseURL)), "/")
+		curMod := strings.TrimSpace(signalStr(state.PlannerModel))
+		matchedLocalMode, isLocalPlanner := state.currentLocalLLMConfig().MatchManagedLocalMode(curURL)
+
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+			renderPresetChipLabeled(v050Label(lang, "provider_local_engine"), plannerRole+" · "+v050Label(lang, "provider_local_engine"), isLocalPlanner, false, func() {
+				state.ApplyLocalEngineToRole("planner", state.LocalLLM.EffectiveMode())
 			})
+			for _, pr := range PlannerPresets(c) {
+				if config.IsLoopbackEndpoint(pr.BaseURL) {
+					continue
+				}
+				p := pr
+				sel := !isLocalPlanner && strings.EqualFold(curURL, p.BaseURL) && strings.EqualFold(curMod, p.Model)
+				isFree := p.ID == "gemini_free" || p.ID == "siliconflow"
+				renderPresetChipStyled(p.Label, sel, isFree, func() {
+					state.ApplyPlannerPreset(p)
+				})
+			}
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-			ui.Text(c.SettingsCustomProtocol).Style(styleMutedCaption)
-			renderCompactSegmentedControl([]struct{ Value, Label string }{
-				{string(config.CustomProtocolOpenAI), c.ProtocolOpenAILabel},
-				{string(config.CustomProtocolOpenAIResponses), v050Label(lang, "protocol_openai_responses")},
-				{string(config.CustomProtocolAnthropic), c.ProtocolAnthropicLabel},
-			}, signalStr(state.PlannerProtocol), func(val string) {
-				state.PlannerProtocol.Set(val)
+		if isLocalPlanner {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
+					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
+					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
+					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
+				}, string(matchedLocalMode), func(val string) {
+					state.ApplyLocalEngineToRole("planner", config.LocalRuntimeMode(val))
+				})
 			})
-		})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+				ui.Text(c.SettingsCustomProtocol).Style(styleMutedCaption)
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
+					{string(config.CustomProtocolOpenAI), v050Label(lang, "tts_openai_compat")},
+					{string(config.CustomProtocolOpenAIResponses), v050Label(lang, "protocol_openai_responses")},
+					{string(config.CustomProtocolAnthropic), c.ProtocolAnthropicLabel},
+				}, signalStr(state.PlannerProtocol), func(val string) {
+					state.PlannerProtocol.Set(val)
+				})
+			})
+		}
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
@@ -2046,14 +2169,14 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 		return
 	}
 	grdRole := modelsV042Label(lang, "role_grounding_title")
-	ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 16)), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(v050Label(lang, "rail_grounding")).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
+			ui.Text(v050Label(lang, "rail_grounding")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
 			renderTinyBadge(v050Label(lang, "badge_optional"), "muted")
 			ui.Spacer()
 			ui.Switch(state.V030.GroundingEnabled, "").Label(grdRole)
 		})
-		ui.Text(v050Label(lang, "grounding_desc")).Style(styleMutedCaption)
+		ui.Text(v050Label(lang, "grounding_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
 
 		if !state.V030.GroundingEnabled.Get() {
 			renderGlacierDivider()
@@ -2066,60 +2189,74 @@ func renderGroundingDetailPane(ctx *ui.Context, state *SettingsState, lang Langu
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(v030Label(lang, "grounding_mode")).Style(styleBodyLabel)
 			ui.Spacer()
-			renderSegmentedControl([]struct{ Value, Label string }{
+			renderCompactSegmentedControl([]struct{ Value, Label string }{
 				{string(config.GroundingModeAXOnly), "OS AX"},
 				{string(config.GroundingModeAXThenVLM), "AX + VLM"},
-				{string(config.GroundingModeVLMOnly), "VLM Only"},
+				{string(config.GroundingModeVLMOnly), v050Label(lang, "grounding_mode_vlm_only")},
 			}, state.V030.GroundingMode.Get(), func(val string) {
 				state.V030.GroundingMode.Set(val)
 			})
 		})
 
-		ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-			for _, pr := range []struct {
-				label, url, model string
-			}{
-				{"Local Built-in Qwen3-VL 4B", "http://127.0.0.1:18492/v1", config.DefaultOllamaVisionModel},
-				{"Ollama Qwen3-VL 4B", "http://127.0.0.1:11434/v1", config.DefaultOllamaVisionModel},
-				{"Ollama Gemma 4 E4B", "http://127.0.0.1:11434/v1", config.DefaultOllamaPlannerModel},
-				{"SiliconFlow Qwen3-VL", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-VL-8B-Instruct"},
-			} {
+		grdURL := strings.TrimRight(strings.TrimSpace(signalStr(state.V030.GroundingBaseURL)), "/")
+		grdMod := strings.TrimSpace(signalStr(state.V030.GroundingModel))
+		matchedLocalMode, isLocalGrd := state.currentLocalLLMConfig().MatchManagedLocalMode(grdURL)
+
+		// Unified Local Engine + verified cloud grounding presets (zero hardcoded English chips!)
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+			renderPresetChipLabeled(v050Label(lang, "provider_local_engine"), grdRole+" · "+v050Label(lang, "provider_local_engine"), isLocalGrd, false, func() {
+				state.ApplyLocalEngineToRole("grounding", state.LocalLLM.EffectiveMode())
+			})
+			for _, pr := range config.GroundingCloudPresets() {
 				p := pr
-				sel := strings.EqualFold(strings.TrimRight(signalStr(state.V030.GroundingBaseURL), "/"), p.url) &&
-					strings.EqualFold(signalStr(state.V030.GroundingModel), p.model)
-				renderCompactChip(p.label, sel, func() {
-					state.V030.GroundingBaseURL.Set(p.url)
-					state.V030.GroundingModel.Set(p.model)
+				sel := !isLocalGrd && strings.EqualFold(grdURL, p.BaseURL) && strings.EqualFold(grdMod, p.Model)
+				lbl := p.Label
+				if p.FreeTier {
+					lbl = p.Label + " · " + v050Label(lang, "badge_free")
+				}
+				renderPresetChipStyled(lbl, sel, p.FreeTier, func() {
+					state.V030.GroundingBaseURL.Set(p.BaseURL)
+					state.V030.GroundingModel.Set(p.Model)
 					state.refreshAllKeyStatuses()
 				})
 			}
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-			ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleBodyLabel)
-			ui.TextInput(state.V030.GroundingBaseURL).Placeholder(config.DefaultGroundingBaseURL).Style(ccInputStyle, s.Grow(1)).Label(grdRole + " · " + modelsV042Label(lang, "field_base_url"))
-		})
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-			ui.Text(modelsV042Label(lang, "field_vision_model")).Style(styleBodyLabel)
-			ui.TextInput(state.V030.GroundingModel).Placeholder(config.DefaultGroundingModel).Style(ccInputStyle, s.Grow(1)).Label(modelsV042Label(lang, "field_vision_model"))
+		if isLocalGrd {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
+					{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
+					{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
+					{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
+				}, string(matchedLocalMode), func(val string) {
+					state.ApplyLocalEngineToRole("grounding", config.LocalRuntimeMode(val))
+				})
+			})
+		}
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleMutedCaption)
+				ui.TextInput(state.V030.GroundingBaseURL).Placeholder(config.DefaultGroundingBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label(grdRole + " · " + modelsV042Label(lang, "field_base_url"))
+			})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text(modelsV042Label(lang, "field_vision_model")).Style(styleMutedCaption)
+				ui.TextInput(state.V030.GroundingModel).Placeholder(config.DefaultGroundingModel).Style(ccInputStyle, s.Width(s.Fill)).Label(modelsV042Label(lang, "field_vision_model"))
+			})
 		})
 
-		// Honest guidance note: OS AX handles standard UIs for free today (Codex P2-9).
-		ui.Text(v050Label(lang, "grounding_planned_note")).Style(styleMutedCaption)
-
-		// Dedicated or reused Key input for Grounding
 		renderGlacierDivider()
-		grdURL := signalStr(state.V030.GroundingBaseURL)
+		rawGrdURL := signalStr(state.V030.GroundingBaseURL)
 		renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
 			slot:          config.SecretKeyGroundingAPIKey,
 			draftSig:      state.KeyVault.DraftFor(config.SecretKeyGroundingAPIKey),
-			status:        state.effectiveURLSlotKeyStatus(config.SecretKeyGroundingAPIKey, grdURL),
+			status:        state.effectiveURLSlotKeyStatus(config.SecretKeyGroundingAPIKey, rawGrdURL),
 			inputLabel:    v050Label(lang, "grounding_key_label"),
 			testBtnLabel:  grdRole + " · " + c.SettingsTestConnBtn,
 			testingSig:    state.GroundingTesting,
 			connTextSig:   state.GroundingConnText,
 			connErrSig:    state.GroundingConnError,
-			loopbackNoKey: config.IsLoopbackEndpoint(grdURL),
+			loopbackNoKey: config.IsLoopbackEndpoint(rawGrdURL),
 			onTestConn: func() {
 				runRoleEndpointProbe(ctx, state, c, "grounding", config.SecretKeyGroundingAPIKey, config.CustomProtocolOpenAI, signalStr(state.V030.GroundingBaseURL), state.GroundingTesting, state.GroundingConnText, state.GroundingConnError)
 			},
@@ -2135,12 +2272,12 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 	if state.V030 == nil {
 		return
 	}
-	ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
+	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 16)), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(v050Label(lang, "rail_speech")).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
+			ui.Text(v050Label(lang, "rail_speech")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
 			renderTinyBadge(v050Label(lang, "badge_optional"), "muted")
 		})
-		ui.Text(v050Label(lang, "speech_desc")).Style(styleMutedCaption)
+		ui.Text(v050Label(lang, "speech_desc")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted))
 
 		renderGlacierDivider()
 
@@ -2151,7 +2288,7 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 
 		renderGlacierDivider()
 
-		// STT block
+		// STT block (ALL sibling chips use unified renderPresetChipStyled -> identical height!)
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(v030Label(lang, "stt_title")).Style(styleBodyLabel, s.Grow(1))
 			ui.Switch(state.V030.STTEnabled, "").Label(v030Label(lang, "stt_title")).OnChange(func() {
@@ -2161,30 +2298,40 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 			})
 		})
 		if state.V030.STTEnabled.Get() {
-			ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
-				renderCompactChip("Local Whisper", state.V030.STTProvider.Get() == string(config.SpeechSTTLocalWhisper), func() {
-					state.V030.STTProvider.Set(string(config.SpeechSTTLocalWhisper))
-					state.V030.STTBaseURL.Set(config.DefaultSTTBaseURL)
-					state.V030.STTModel.Set(config.DefaultSTTModel)
-				})
-				renderPresetChipStyled("Groq Whisper v3 · "+v050Label(lang, "badge_free"), strings.Contains(signalStr(state.V030.STTBaseURL), "api.groq.com"), true, func() {
-					state.V030.STTProvider.Set(string(config.SpeechSTTOpenAICompat))
-					state.V030.STTBaseURL.Set("https://api.groq.com/openai/v1")
-					state.V030.STTModel.Set("whisper-large-v3")
-				})
-				renderCompactChip("OpenAI Whisper", strings.Contains(signalStr(state.V030.STTBaseURL), "api.openai.com"), func() {
-					state.V030.STTProvider.Set(string(config.SpeechSTTOpenAICompat))
-					state.V030.STTBaseURL.Set("https://api.openai.com/v1")
-					state.V030.STTModel.Set("gpt-4o-mini-transcribe")
-				})
+			curSTTProv := state.V030.STTProvider.Get()
+			curSTTURL := strings.TrimRight(strings.TrimSpace(signalStr(state.V030.STTBaseURL)), "/")
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+				for _, sp := range config.SpeechSTTPresets() {
+					p := sp
+					var lbl string
+					var sel bool
+					switch p.ID {
+					case "local_whisper":
+						lbl = v050Label(lang, "stt_local_whisper")
+						sel = curSTTProv == string(config.SpeechSTTLocalWhisper)
+					case "groq_whisper":
+						lbl = v050Label(lang, "stt_groq_whisper") + " · " + v050Label(lang, "badge_free")
+						sel = curSTTProv == string(config.SpeechSTTOpenAICompat) && strings.Contains(curSTTURL, "api.groq.com")
+					default:
+						lbl = v050Label(lang, "stt_openai_whisper")
+						sel = curSTTProv == string(config.SpeechSTTOpenAICompat) && strings.Contains(curSTTURL, "api.openai.com")
+					}
+					renderPresetChipStyled(lbl, sel, p.FreeTier, func() {
+						state.V030.STTProvider.Set(string(p.Provider))
+						state.V030.STTBaseURL.Set(p.BaseURL)
+						state.V030.STTModel.Set(p.Model)
+					})
+				}
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-				ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleBodyLabel)
-				ui.TextInput(state.V030.STTBaseURL).Placeholder(config.DefaultSTTBaseURL).Style(ccInputStyle, s.Grow(1)).Label("STT · " + modelsV042Label(lang, "field_base_url"))
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-				ui.Text(modelsV042Label(lang, "field_model")).Style(styleBodyLabel)
-				ui.TextInput(state.V030.STTModel).Placeholder(config.DefaultSTTModel).Style(ccInputStyle, s.Grow(1)).Label("STT · " + modelsV042Label(lang, "field_model"))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleMutedCaption)
+					ui.TextInput(state.V030.STTBaseURL).Placeholder(config.DefaultSTTBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label("STT · " + modelsV042Label(lang, "field_base_url"))
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(modelsV042Label(lang, "field_model")).Style(styleMutedCaption)
+					ui.TextInput(state.V030.STTModel).Placeholder(config.DefaultSTTModel).Style(ccInputStyle, s.Width(s.Fill)).Label("STT · " + modelsV042Label(lang, "field_model"))
+				})
 			})
 			sttURL := signalStr(state.V030.STTBaseURL)
 			renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
@@ -2219,22 +2366,26 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 				ui.Text(modelsV042Label(lang, "field_tts_provider")).Style(styleBodyLabel)
 				ui.Spacer()
-				renderSegmentedControl([]struct{ Value, Label string }{
-					{string(config.SpeechTTSOpenAICompat), "OpenAI Compat"},
-					{string(config.SpeechTTSLocalHTTP), "Local HTTP"},
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
+					{string(config.SpeechTTSOpenAICompat), v050Label(lang, "tts_openai_compat")},
+					{string(config.SpeechTTSLocalHTTP), v050Label(lang, "tts_local_http")},
 				}, state.V030.TTSProvider.Get(), func(val string) {
 					state.V030.TTSProvider.Set(val)
 				})
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-				ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleBodyLabel)
-				ui.TextInput(state.V030.TTSBaseURL).Placeholder(config.DefaultTTSBaseURL).Style(ccInputStyle, s.Grow(1)).Label("TTS · " + modelsV042Label(lang, "field_base_url"))
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-				ui.Text(modelsV042Label(lang, "field_model")).Style(styleBodyLabel)
-				ui.TextInput(state.V030.TTSModel).Placeholder(config.DefaultTTSModel).Style(ccInputStyle, s.Grow(1)).Label("TTS · " + modelsV042Label(lang, "field_model"))
-				ui.Text(modelsV042Label(lang, "field_voice")).Style(styleBodySub)
-				ui.TextInput(state.V030.TTSVoice).Placeholder(config.DefaultTTSVoice).Style(ccInputStyle, s.Width(96)).Label("TTS · " + modelsV042Label(lang, "field_voice"))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(modelsV042Label(lang, "field_base_url")).Style(styleMutedCaption)
+					ui.TextInput(state.V030.TTSBaseURL).Placeholder(config.DefaultTTSBaseURL).Style(ccInputStyle, s.Width(s.Fill)).Label("TTS · " + modelsV042Label(lang, "field_base_url"))
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					ui.Text(modelsV042Label(lang, "field_model")).Style(styleMutedCaption)
+					ui.TextInput(state.V030.TTSModel).Placeholder(config.DefaultTTSModel).Style(ccInputStyle, s.Width(s.Fill)).Label("TTS · " + modelsV042Label(lang, "field_model"))
+				})
+				ui.Column().Style(s.Width(96), s.NoShrink(true), s.Gap(3)).Children(func() {
+					ui.Text(modelsV042Label(lang, "field_voice")).Style(styleMutedCaption)
+					ui.TextInput(state.V030.TTSVoice).Placeholder(config.DefaultTTSVoice).Style(ccInputStyle, s.Width(s.Fill)).Label("TTS · " + modelsV042Label(lang, "field_voice"))
+				})
 			})
 			ttsURL := signalStr(state.V030.TTSBaseURL)
 			renderRoleKeyBlock(ctx, state, lang, c, keyBlockOpts{
@@ -2257,7 +2408,7 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 }
 
 // ============================================================================
-// Detail Pane 6: Built-in Local Engine Manager (Proto 05 view inside Proto 02)
+// Detail Pane 6: Unified Local Engine Manager (Built-in | Ollama | LM Studio)
 // ============================================================================
 func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Language, c Copy) {
 	sec := state.LocalLLM
@@ -2266,6 +2417,7 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 	}
 	snap := sec.Snapshot()
 	isZH := lang == LangZH || lang == LangZHTW
+	curMode := sec.EffectiveMode()
 
 	post := func(fn func()) {
 		if ctx != nil {
@@ -2280,11 +2432,11 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 			return
 		}
 		sec.Busy.Set(true)
+		prev := sec.Snapshot()
 		gen := sec.NextSnapshotGen()
 		go func() {
 			reqCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
-			prev := sec.Snapshot()
 			next := prev
 			var err error
 			if sec.OnRefreshStatus != nil {
@@ -2307,7 +2459,10 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 				}
 				if err != nil {
 					sec.StatusError.Set(true)
-					sec.StatusMessage.Set(err.Error())
+					sec.StatusMessage.Set(normalizeClosedLocalErrorCode(err.Error()))
+				} else if next.ErrorText != "" {
+					sec.StatusError.Set(true)
+					sec.StatusMessage.Set(normalizeClosedLocalErrorCode(next.ErrorText))
 				} else {
 					sec.StatusError.Set(false)
 					sec.StatusMessage.Set("")
@@ -2316,252 +2471,207 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 		}()
 	}
 
-	ui.Column().Style(styleCard, s.Gap(12)).Children(func() {
-		// Banner header: Package Flavor (Thin vs Bundled) + Running state + Accelerator
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(v050Label(lang, "local_title")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.Grow(1), s.MinWidth(0))
-			if snap.PackageFlavor == "bundled" {
-				renderTinyBadge(v050Label(lang, "local_flavor_bundled"), "purple")
-			} else {
-				renderTinyBadge(v050Label(lang, "local_flavor_thin"), "accent")
-			}
-		})
-		ui.Text(v050Label(lang, "local_desc")).Style(styleMutedCaption)
-		ui.Box().Style(s.Width(s.Fill), s.Padding(s.Pad(7, 10)), s.Radius(9), s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder)).Children(func() {
-			ui.Text(v050Label(lang, "local_quickstart_steps")).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
-		})
-
-		// Engine Control Strip
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Padding(s.Pad(10, 12)),
-			s.Radius(11),
-			s.Background(s.LightDark(s.Hex("#F5F3FF"), s.RGBA(124, 58, 237, 0.14))),
-			s.BorderWidth(1),
-			s.BorderColor(s.LightDark(s.Hex("#DDD6FE"), s.RGBA(167, 139, 250, 0.30))),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Wrap(true),
-		).Children(func() {
-			if snap.Running {
-				renderTinyBadge(v050Label(lang, "local_running")+" · "+snap.LoopbackBaseURL, "ok")
-			} else {
-				renderTinyBadge(v050Label(lang, "local_stopped"), "muted")
-			}
-			if snap.AcceleratorLabel != "" {
-				renderTinyBadge(snap.AcceleratorLabel, "purple")
-			}
+	ui.Column().Style(styleCard, s.Padding(s.Pad(12, 16)), s.Gap(10)).Children(func() {
+		// Clean Header + Unified 3-Way Runtime Switcher (Built-in | Ollama | LM Studio)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Text(v050Label(lang, "rail_local_engine")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
 			ui.Spacer()
-			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_detect_btn")).OnClick(refreshLocal).Children(func() {
-				ui.Text(v050Label(lang, "local_detect_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
-			})
-			if snap.Running {
-				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_stop_btn")).OnClick(func() {
-					if sec.OnStopEngine == nil || sec.Busy.Get() {
-						return
-					}
-					sec.Busy.Set(true)
-					go func() {
-						reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-						defer cancel()
-						next, err := sec.OnStopEngine(reqCtx)
-						post(func() {
-							sec.Busy.Set(false)
-							if err == nil {
-								sec.SetSnapshot(next)
-							} else {
-								sec.StatusError.Set(true)
-								sec.StatusMessage.Set(err.Error())
-							}
-						})
-					}()
-				}).Children(func() {
-					ui.Text(v050Label(lang, "local_stop_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
-				})
-			} else if sec.OnStartEngine != nil {
-				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_start_btn")).OnClick(func() {
-					if sec.Busy.Get() {
-						return
-					}
-					sec.Busy.Set(true)
-					modelID := sec.ActiveModelID.Get()
-					customGGUF := sec.CustomGGUFPath.Get()
-					customMM := sec.CustomMMProjPath.Get()
-					accel := config.LocalAccelerator(sec.Accelerator.Get())
-					port := sec.Port
-					ctxSize := sec.ContextSize
-					go func() {
-						reqCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-						defer cancel()
-						next, err := sec.OnStartEngine(reqCtx, modelID, customGGUF, customMM, accel, port, ctxSize)
-						post(func() {
-							sec.Busy.Set(false)
-							if err == nil {
-								prev := sec.Snapshot()
-								next.OllamaReachable = prev.OllamaReachable
-								next.OllamaModels = prev.OllamaModels
-								next.LMStudioReachable = prev.LMStudioReachable
-								next.LMStudioModels = prev.LMStudioModels
-								sec.SetSnapshot(next)
-								sec.StatusError.Set(false)
-								sec.StatusMessage.Set("")
-							} else {
-								sec.StatusError.Set(true)
-								sec.StatusMessage.Set(err.Error())
-							}
-						})
-					}()
-				}).Children(func() {
-					ui.Text(v050Label(lang, "local_start_btn")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
-				})
-			}
-			// 1-Click Use Local Built-in as Primary Model (resolves live running URL + served alias when active; Codex P2-2 / Pi S2 P2-5)
-			ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_primary")).OnClick(func() {
-				baseURL := snap.LoopbackBaseURL
-				if baseURL == "" {
-					p := sec.Port
-					if p < 1024 || p > 65535 {
-						p = config.DefaultEmbeddedLocalPort
-					}
-					baseURL = fmt.Sprintf("http://127.0.0.1:%d/v1", p)
-				}
-				served := snap.ServedAlias
-				if served == "" {
-					served = config.DefaultOllamaVisionModel
-					if spec, ok := config.LookupLocalModel(sec.ActiveModelID.Get()); ok {
-						served = spec.ServedModelName
-					}
-				}
-				state.Provider.Set(string(config.ProviderCustom))
-				state.ApplyCustomPreset(CustomModelPreset{
-					ID: "local_embedded", Label: "Local Built-in", Protocol: config.CustomProtocolOpenAI, BaseURL: baseURL, Model: served,
-				})
-				sec.Enabled.Set(true)
-				sec.RuntimeMode.Set(string(config.LocalRuntimeEmbedded))
-				if snap.Running {
-					state.setFeedback(v050Label(lang, "local_use_primary")+": "+served, false)
-				} else {
-					state.setFeedback(v050Label(lang, "local_start_first_hint"), false)
-				}
-			}).Children(func() {
-				ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+			renderCompactSegmentedControl([]struct{ Value, Label string }{
+				{string(config.LocalRuntimeEmbedded), v050Label(lang, "local_rt_embedded")},
+				{string(config.LocalRuntimeOllama), v050Label(lang, "local_rt_ollama")},
+				{string(config.LocalRuntimeLMStudio), v050Label(lang, "local_rt_lmstudio")},
+			}, string(curMode), func(val string) {
+				sec.RuntimeMode.Set(val)
+				sec.StatusError.Set(false)
+				sec.StatusMessage.Set("")
 			})
 		})
 
-		if !snap.LauncherConnected {
-			ui.Text(v050Label(lang, "local_no_launcher")).Style(styleMutedCaption)
+		// Sanitized single-line status / error banner right below header so download/start feedback is immediately visible above the fold!
+		rawMsg := strings.TrimSpace(sec.StatusMessage.Get())
+		if rawMsg == "" && strings.TrimSpace(snap.ErrorText) != "" {
+			rawMsg = strings.TrimSpace(snap.ErrorText)
+		}
+		if rawMsg != "" {
+			isErr := sec.StatusError.Get() || strings.TrimSpace(snap.ErrorText) != ""
+			displayMsg := rawMsg
+			bg := tokStatusOKBg
+			fg := tokStatusOKFg
+			bd := s.LightDark(s.Hex("#A7F3D0"), s.RGBA(16, 185, 129, 0.35))
+			if isErr {
+				displayMsg = localizeLocalLLMError(lang, rawMsg)
+				bg = tokStatusDangerBg
+				fg = tokStatusDangerFg
+				bd = s.LightDark(s.Hex("#FECACA"), s.RGBA(239, 68, 68, 0.35))
+			}
+			if displayMsg != "" {
+				ui.Box().Style(s.Width(s.Fill), s.Padding(s.Pad(8, 11)), s.Radius(9), s.Background(bg), s.BorderWidth(1), s.BorderColor(bd)).Children(func() {
+					ui.Text(displayMsg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg))
+				})
+			}
 		}
 
-		// Mirror toggle & honest 2-option Accelerator selector (Auto GPU -ngl 99 vs CPU Only -ngl 0; Codex P2-6)
-		curAccel := string(config.LocalAccelAuto)
-		if config.LocalAccelerator(sec.Accelerator.Get()) == config.LocalAccelCPU {
-			curAccel = string(config.LocalAccelCPU)
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(10)).Children(func() {
-			renderSegmentedControl([]struct{ Value, Label string }{
-				{string(config.LocalAccelAuto), v050Label(lang, "local_accel_auto")},
-				{string(config.LocalAccelCPU), v050Label(lang, "local_accel_cpu")},
-			}, curAccel, func(val string) {
-				sec.Accelerator.Set(val)
-			})
-			ui.Spacer()
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(v050Label(lang, "local_mirror_toggle")).Style(styleMutedCaption)
-				ui.Switch(sec.MirrorEnabled, "").Label(v050Label(lang, "local_mirror_toggle"))
-			})
-		})
-
-		renderGlacierDivider()
-
-		// Curated GGUF + mmproj Vision Models Catalog
-		activeModelID := sec.ActiveModelID.Get()
-		for _, spec := range config.CuratedLocalModels() {
-			sp := spec
-			isSel := strings.EqualFold(activeModelID, sp.ID)
-			isDownloaded := slices.Contains(snap.DownloadedModels, sp.ID)
-			isDownloading := snap.DownloadingID == sp.ID
-			bg := tokSurface
-			bd := tokBorder
-			if isSel {
-				bg = s.LightDark(s.Hex("#F5F9FF"), s.RGBA(37, 99, 235, 0.14))
-				bd = tokAccent
-			}
-			summary := sp.SummaryEN
-			if isZH {
-				summary = sp.SummaryZH
-			}
+		switch curMode {
+		case config.LocalRuntimeOllama:
+			// Dedicated Ollama Control Strip
 			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(s.Pad(9, 11)),
-				s.Radius(11),
-				s.Background(bg),
-				s.BorderWidth(1),
-				s.BorderColor(bd),
-				s.Align(s.Center),
-				s.Gap(10),
+				s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(11),
+				s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
+				s.Align(s.Center), s.Gap(8), s.Wrap(true),
 			).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-						ui.Text(sp.DisplayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary))
-						renderTinyBadge(sp.SizeGB+" · "+sp.License, "muted")
-						if isDownloaded {
-							renderTinyBadge(v050Label(lang, "local_downloaded"), "ok")
-						} else if isDownloading {
-							renderTinyBadge(fmt.Sprintf("%d%%", snap.DownloadPercent), "warn")
-						}
-					})
-					ui.Text(summary).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+				if snap.OllamaReachable {
+					renderTinyBadge(v050Label(lang, "local_connected")+" · 127.0.0.1:11434", "ok")
+				} else {
+					renderTinyBadge(v050Label(lang, "local_service_offline")+" · :11434", "muted")
+				}
+				ui.Spacer()
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_detect_btn")).OnClick(refreshLocal).Children(func() {
+					ui.Text(v050Label(lang, "local_detect_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 				})
-				if isDownloading && sec.OnCancelDownload != nil {
-					// Interactive Cancel Download button — never blocked by Busy (ZCode P1-1 / Codex P2-3).
-					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_cancel_btn")).OnClick(func() {
+				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_primary")).OnClick(func() {
+					state.SelectPrimaryLocalEngine(config.LocalRuntimeOllama)
+					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeOllama)
+					state.setFeedback("Ollama: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
+				}).Children(func() {
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				})
+			})
+			if snap.OllamaReachable && len(snap.OllamaModels) > 0 {
+				ui.Text(v050Label(lang, "local_models_detected")).Style(styleMutedCaption)
+				curOl := strings.TrimSpace(signalStr(sec.OllamaModel))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+					for _, name := range snap.OllamaModels {
+						m := name
+						renderPresetChipStyled(m, strings.EqualFold(curOl, m), false, func() {
+							if sec.OllamaModel != nil {
+								sec.OllamaModel.Set(m)
+							}
+							state.SyncPrimaryModelIfMatchingLocalMode(config.LocalRuntimeOllama, m)
+						})
+					}
+				})
+			} else if snap.OllamaReachable {
+				ui.Text(v050Label(lang, "local_ollama_empty")).Style(styleMutedCaption)
+			} else {
+				ui.Text(v050Label(lang, "local_offline_hint")).Style(styleMutedCaption)
+			}
+			if sec.OllamaModel != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(c.SettingsModelVersion).Style(styleBodyLabel)
+					ui.TextInput(sec.OllamaModel).Placeholder(v050Label(lang, "local_model_manual_placeholder")).Style(ccInputStyle, s.Grow(1)).Label("Ollama · " + c.SettingsModelVersion)
+				})
+			}
+
+		case config.LocalRuntimeLMStudio:
+			// Dedicated LM Studio Control Strip
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(11),
+				s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
+				s.Align(s.Center), s.Gap(8), s.Wrap(true),
+			).Children(func() {
+				if snap.LMStudioReachable {
+					renderTinyBadge(v050Label(lang, "local_connected")+" · 127.0.0.1:1234", "ok")
+				} else {
+					renderTinyBadge(v050Label(lang, "local_service_offline")+" · :1234", "muted")
+				}
+				ui.Spacer()
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_detect_btn")).OnClick(refreshLocal).Children(func() {
+					ui.Text(v050Label(lang, "local_detect_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				})
+				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_primary")).OnClick(func() {
+					state.SelectPrimaryLocalEngine(config.LocalRuntimeLMStudio)
+					_, m, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeLMStudio)
+					state.setFeedback("LM Studio: "+defaultIfEmpty(m, config.DefaultOllamaVisionModel), false)
+				}).Children(func() {
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
+				})
+			})
+			if snap.LMStudioReachable && len(snap.LMStudioModels) > 0 {
+				ui.Text(v050Label(lang, "local_models_detected")).Style(styleMutedCaption)
+				curLM := strings.TrimSpace(signalStr(sec.LMStudioModel))
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+					for _, name := range snap.LMStudioModels {
+						m := name
+						renderPresetChipStyled(m, strings.EqualFold(curLM, m), false, func() {
+							if sec.LMStudioModel != nil {
+								sec.LMStudioModel.Set(m)
+							}
+							state.SyncPrimaryModelIfMatchingLocalMode(config.LocalRuntimeLMStudio, m)
+						})
+					}
+				})
+			} else if snap.LMStudioReachable {
+				ui.Text(v050Label(lang, "local_lmstudio_empty")).Style(styleMutedCaption)
+			} else {
+				ui.Text(v050Label(lang, "local_offline_hint")).Style(styleMutedCaption)
+			}
+			if sec.LMStudioModel != nil {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text(c.SettingsModelVersion).Style(styleBodyLabel)
+					ui.TextInput(sec.LMStudioModel).Placeholder(v050Label(lang, "local_model_manual_placeholder")).Style(ccInputStyle, s.Grow(1)).Label("LM Studio · " + c.SettingsModelVersion)
+				})
+			}
+
+		default:
+			// Built-in Managed llama-server View (clean, aligned badges, collapsible advanced GGUF)
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(s.Pad(10, 12)), s.Radius(11),
+				s.Background(tokSurfaceSubtle), s.BorderWidth(1), s.BorderColor(tokBorder),
+				s.Align(s.Center), s.Gap(8), s.Wrap(true),
+			).Children(func() {
+				if snap.Running {
+					renderTinyBadge(v050Label(lang, "local_running")+" · "+snap.LoopbackBaseURL, "ok")
+				} else {
+					renderTinyBadge(v050Label(lang, "local_stopped"), "muted")
+				}
+				if snap.AcceleratorLabel != "" {
+					renderTinyBadge(snap.AcceleratorLabel, "accent")
+				}
+				ui.Spacer()
+				ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_detect_btn")).OnClick(refreshLocal).Children(func() {
+					ui.Text(v050Label(lang, "local_detect_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+				})
+				if snap.Running {
+					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_stop_btn")).OnClick(func() {
+						if sec.OnStopEngine == nil || sec.Busy.Get() {
+							return
+						}
+						sec.Busy.Set(true)
 						go func() {
-							reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+							reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 							defer cancel()
-							next, err := sec.OnCancelDownload(reqCtx)
+							next, err := sec.OnStopEngine(reqCtx)
 							post(func() {
-								sec.StopPolling()
+								sec.Busy.Set(false)
 								if err == nil {
-									prev := sec.Snapshot()
-									next.OllamaReachable = prev.OllamaReachable
-									next.OllamaModels = prev.OllamaModels
-									next.LMStudioReachable = prev.LMStudioReachable
-									next.LMStudioModels = prev.LMStudioModels
 									sec.SetSnapshot(next)
 									sec.StatusError.Set(false)
 									sec.StatusMessage.Set("")
 								} else {
 									sec.StatusError.Set(true)
-									sec.StatusMessage.Set(err.Error())
+									sec.StatusMessage.Set(normalizeClosedLocalErrorCode(err.Error()))
 								}
 							})
 						}()
 					}).Children(func() {
-						ui.Text(v050Label(lang, "local_cancel_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
+						ui.Text(v050Label(lang, "local_stop_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
 					})
-				} else if isDownloaded {
-					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(sp.ID).OnClick(func() {
-						sec.ActiveModelID.Set(sp.ID)
-					}).Children(func() {
-						lbl := v050Label(lang, "local_selected_badge")
-						if !isSel {
-							lbl = v050Label(lang, "local_select_model_btn")
-						}
-						ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
-					})
-				} else if sec.OnDownloadModel != nil {
-					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_download_btn") + " " + sp.ID).Disabled(snap.DownloadingID != "").OnClick(func() {
-						if snap.DownloadingID != "" || sec.Busy.Get() {
+				} else if sec.OnStartEngine != nil {
+					ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_start_btn")).OnClick(func() {
+						if sec.Busy.Get() {
 							return
 						}
-						sec.ActiveModelID.Set(sp.ID)
 						sec.Busy.Set(true)
-						useMirror := sec.MirrorEnabled.Get()
+						modelID := sec.ActiveModelID.Get()
+						customGGUF := sec.CustomGGUFPath.Get()
+						customMM := sec.CustomMMProjPath.Get()
+						accel := config.LocalAccelerator(sec.Accelerator.Get())
+						port := sec.Port
+						ctxSize := sec.ContextSize
 						go func() {
-							// Async launcher RPC returns immediately (<5ms), then StartDownloadPolling tracks live progress!
-							reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+							reqCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 							defer cancel()
-							next, err := sec.OnDownloadModel(reqCtx, sp.ID, useMirror)
+							next, err := sec.OnStartEngine(reqCtx, modelID, customGGUF, customMM, accel, port, ctxSize)
 							post(func() {
 								sec.Busy.Set(false)
 								if err == nil {
@@ -2573,98 +2683,199 @@ func renderLocalEngineDetailPane(ctx *ui.Context, state *SettingsState, lang Lan
 									sec.SetSnapshot(next)
 									sec.StatusError.Set(false)
 									sec.StatusMessage.Set("")
-									if next.DownloadingID != "" {
-										sec.StartDownloadPolling(post)
-									}
 								} else {
 									sec.StatusError.Set(true)
-									sec.StatusMessage.Set(err.Error())
+									sec.StatusMessage.Set(normalizeClosedLocalErrorCode(err.Error()))
 								}
 							})
 						}()
 					}).Children(func() {
-						ui.Text(v050Label(lang, "local_download_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
-					})
-				} else {
-					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(sp.ID).OnClick(func() {
-						sec.ActiveModelID.Set(sp.ID)
-					}).Children(func() {
-						ui.Text(sp.ServedModelName).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+						ui.Text(v050Label(lang, "local_start_btn")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 					})
 				}
-			})
-		}
-
-		// Custom local GGUF + mmproj paths
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.TextInput(sec.CustomGGUFPath).Placeholder(v050Label(lang, "local_custom_gguf")).Style(ccInputStyle, s.Grow(1)).Label(v050Label(lang, "local_custom_gguf"))
-			ui.TextInput(sec.CustomMMProjPath).Placeholder(v050Label(lang, "local_custom_mmproj")).Style(ccInputStyle, s.Grow(1)).Label(v050Label(lang, "local_custom_mmproj"))
-		})
-
-		// External Ollama & LM Studio Discovery (disabled with clear status when not running; Pi S2 P2-5)
-		renderGlacierDivider()
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-			ollamaText := "Ollama (127.0.0.1:11434)"
-			if snap.OllamaReachable {
-				if len(snap.OllamaModels) > 0 {
-					ollamaText += ": " + strings.Join(snap.OllamaModels[:min(3, len(snap.OllamaModels))], ", ")
-				} else {
-					ollamaText += " ✓"
-				}
-			} else {
-				ollamaText += " · " + v050Label(lang, "local_service_offline")
-			}
-			ui.Text(ollamaText).Style(s.FontSize(12), s.TextColor(tokInkSecondary), s.Grow(1), s.MinWidth(0))
-			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_ollama")).Disabled(!snap.OllamaReachable).OnClick(func() {
-				if !snap.OllamaReachable {
-					return
-				}
-				model := config.DefaultOllamaVisionModel
-				if len(snap.OllamaModels) > 0 {
-					model = snap.OllamaModels[0]
-				}
-				state.Provider.Set(string(config.ProviderCustom))
-				state.ApplyCustomPreset(CustomModelPreset{
-					ID: "ollama", Label: "Ollama", Protocol: config.CustomProtocolOpenAI, BaseURL: "http://127.0.0.1:11434/v1", Model: model,
+				ui.Row().Style(stylePrimaryPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_primary")).OnClick(func() {
+					state.SelectPrimaryLocalEngine(config.LocalRuntimeEmbedded)
+					_, served, _ := sec.ResolvedEndpointAndModel(config.LocalRuntimeEmbedded)
+					if snap.Running {
+						state.setFeedback(v050Label(lang, "local_use_primary")+": "+served, false)
+					} else {
+						state.setFeedback(v050Label(lang, "local_start_first_hint"), false)
+					}
+				}).Children(func() {
+					ui.Text(v050Label(lang, "local_use_primary")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true))
 				})
-				sec.RuntimeMode.Set(string(config.LocalRuntimeOllama))
-				state.setFeedback("Ollama: "+model, false)
-			}).Children(func() {
-				col := tokInkPrimary
-				if !snap.OllamaReachable {
-					col = tokInkMuted
-				}
-				ui.Text(v050Label(lang, "local_use_ollama")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col), s.NoWrap(true))
 			})
-			ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_use_lmstudio")).Disabled(!snap.LMStudioReachable).OnClick(func() {
-				if !snap.LMStudioReachable {
-					return
-				}
-				model := config.DefaultOllamaVisionModel
-				if len(snap.LMStudioModels) > 0 {
-					model = snap.LMStudioModels[0]
-				}
-				state.Provider.Set(string(config.ProviderCustom))
-				state.ApplyCustomPreset(CustomModelPreset{
-					ID: "lmstudio", Label: "LM Studio", Protocol: config.CustomProtocolOpenAI, BaseURL: "http://127.0.0.1:1234/v1", Model: model,
-				})
-				sec.RuntimeMode.Set(string(config.LocalRuntimeLMStudio))
-				state.setFeedback("LM Studio: "+model, false)
-			}).Children(func() {
-				col := tokInkPrimary
-				if !snap.LMStudioReachable {
-					col = tokInkMuted
-				}
-				ui.Text(v050Label(lang, "local_use_lmstudio")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col), s.NoWrap(true))
-			})
-		})
 
-		if msg := strings.TrimSpace(sec.StatusMessage.Get()); msg != "" {
-			col := tokStatusOKFg
-			if sec.StatusError.Get() {
-				col = tokStatusDangerFg
+			if !config.HasCuratedLlamaRuntime(runtime.GOOS, runtime.GOARCH) && !snap.RuntimeInstalled {
+				ui.Text(v050Label(lang, "local_intel_mac_hint")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusWarnFg))
+			} else if !snap.LauncherConnected {
+				ui.Text(v050Label(lang, "local_no_launcher")).Style(styleMutedCaption)
 			}
-			ui.Text(msg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
+
+			// Compact Accelerator + Mirror Row
+			curAccel := string(config.LocalAccelAuto)
+			if config.LocalAccelerator(sec.Accelerator.Get()) == config.LocalAccelCPU {
+				curAccel = string(config.LocalAccelCPU)
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(10)).Children(func() {
+				renderCompactSegmentedControl([]struct{ Value, Label string }{
+					{string(config.LocalAccelAuto), v050Label(lang, "local_accel_auto")},
+					{string(config.LocalAccelCPU), v050Label(lang, "local_accel_cpu")},
+				}, curAccel, func(val string) {
+					sec.Accelerator.Set(val)
+				})
+				ui.Spacer()
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(v050Label(lang, "local_mirror_toggle")).Style(styleMutedCaption)
+					ui.Switch(sec.MirrorEnabled, "").Label(v050Label(lang, "local_mirror_toggle"))
+				})
+			})
+
+			renderGlacierDivider()
+
+			// Curated GGUF + mmproj Vision Models Catalog (consistent 3-row hierarchy across all cards!)
+			activeModelID := sec.ActiveModelID.Get()
+			for _, spec := range config.CuratedLocalModels() {
+				sp := spec
+				isSel := strings.EqualFold(activeModelID, sp.ID)
+				isDownloaded := slices.Contains(snap.DownloadedModels, sp.ID)
+				isDownloading := snap.DownloadingID == sp.ID
+				bg := tokSurface
+				bd := tokBorder
+				if isSel {
+					bg = s.LightDark(s.Hex("#F5F9FF"), s.RGBA(37, 99, 235, 0.14))
+					bd = tokAccent
+				}
+				summary := sp.SummaryEN
+				if isZH {
+					summary = sp.SummaryZH
+				}
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(s.Pad(9, 12)),
+					s.Radius(11),
+					s.Background(bg),
+					s.BorderWidth(1),
+					s.BorderColor(bd),
+					s.Align(s.Center),
+					s.Gap(10),
+				).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(sp.DisplayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.NoWrap(true))
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Text(sp.SizeGB+" · "+sp.License).Style(s.FontSize(11), s.TextColor(tokInkMuted), s.NoWrap(true))
+							if isDownloaded {
+								renderTinyBadge(v050Label(lang, "local_downloaded"), "ok")
+							} else if isDownloading {
+								renderTinyBadge(fmt.Sprintf("%d%%", snap.DownloadPercent), "warn")
+							}
+						})
+						ui.Text(summary).Style(s.FontSize(11.5), s.TextColor(tokInkSecondary))
+					})
+					if isDownloading && sec.OnCancelDownload != nil {
+						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_cancel_btn")).OnClick(func() {
+							go func() {
+								reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+								defer cancel()
+								next, err := sec.OnCancelDownload(reqCtx)
+								post(func() {
+									sec.StopPolling()
+									if err == nil {
+										prev := sec.Snapshot()
+										next.OllamaReachable = prev.OllamaReachable
+										next.OllamaModels = prev.OllamaModels
+										next.LMStudioReachable = prev.LMStudioReachable
+										next.LMStudioModels = prev.LMStudioModels
+										sec.SetSnapshot(next)
+										sec.StatusError.Set(false)
+										sec.StatusMessage.Set("")
+									} else {
+										sec.StatusError.Set(true)
+										sec.StatusMessage.Set(normalizeClosedLocalErrorCode(err.Error()))
+									}
+								})
+							}()
+						}).Children(func() {
+							ui.Text(v050Label(lang, "local_cancel_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokStatusDangerFg), s.NoWrap(true))
+						})
+					} else if isDownloaded {
+						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(sp.ID).OnClick(func() {
+							sec.ActiveModelID.Set(sp.ID)
+							state.SyncPrimaryModelIfMatchingLocalMode(config.LocalRuntimeEmbedded, sp.ServedModelName)
+						}).Children(func() {
+							lbl := v050Label(lang, "local_selected_badge")
+							if !isSel {
+								lbl = v050Label(lang, "local_select_model_btn")
+							}
+							ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkPrimary), s.NoWrap(true))
+						})
+					} else if sec.OnDownloadModel != nil {
+						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(v050Label(lang, "local_download_btn") + " " + sp.ID).Disabled(snap.DownloadingID != "").OnClick(func() {
+							if snap.DownloadingID != "" || sec.Busy.Get() {
+								return
+							}
+							sec.ActiveModelID.Set(sp.ID)
+							sec.Busy.Set(true)
+							useMirror := sec.MirrorEnabled.Get()
+							go func() {
+								reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+								defer cancel()
+								next, err := sec.OnDownloadModel(reqCtx, sp.ID, useMirror)
+								post(func() {
+									sec.Busy.Set(false)
+									if err == nil {
+										prev := sec.Snapshot()
+										next.OllamaReachable = prev.OllamaReachable
+										next.OllamaModels = prev.OllamaModels
+										next.LMStudioReachable = prev.LMStudioReachable
+										next.LMStudioModels = prev.LMStudioModels
+										sec.SetSnapshot(next)
+										sec.StatusError.Set(false)
+										sec.StatusMessage.Set("")
+										if next.DownloadingID != "" {
+											sec.StartDownloadPolling(post)
+										}
+									} else {
+										sec.StatusError.Set(true)
+										sec.StatusMessage.Set(normalizeClosedLocalErrorCode(err.Error()))
+									}
+								})
+							}()
+						}).Children(func() {
+							ui.Text(v050Label(lang, "local_download_btn")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+						})
+					} else {
+						ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(sp.ID).OnClick(func() {
+							sec.ActiveModelID.Set(sp.ID)
+						}).Children(func() {
+							ui.Text(sp.ServedModelName).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.NoWrap(true))
+						})
+					}
+				})
+			}
+
+			// Collapsible Advanced: Custom local GGUF + mmproj paths
+			advOpen := sec.ShowAdvanced != nil && sec.ShowAdvanced.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				prefix := "▸ "
+				if advOpen {
+					prefix = "▾ "
+				}
+				advLbl := v050Label(lang, "local_advanced_toggle")
+				ui.Row().Style(s.Padding(s.Pad(3, 6)), s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(tokSurfaceSubtle))).Label(advLbl).OnClick(func() {
+					if sec.ShowAdvanced != nil {
+						sec.ShowAdvanced.Set(!advOpen)
+					}
+				}).Children(func() {
+					ui.Text(prefix+advLbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokInkMuted))
+				})
+			})
+			if advOpen {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.TextInput(sec.CustomGGUFPath).Placeholder(v050Label(lang, "local_custom_gguf")).Style(ccInputStyle, s.Grow(1)).Label(v050Label(lang, "local_custom_gguf"))
+					ui.TextInput(sec.CustomMMProjPath).Placeholder(v050Label(lang, "local_custom_mmproj")).Style(ccInputStyle, s.Grow(1)).Label(v050Label(lang, "local_custom_mmproj"))
+				})
+			}
 		}
 	})
 }
@@ -2789,7 +3000,35 @@ type keyBlockOpts struct {
 }
 
 func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c Copy, opt keyBlockOpts) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		// Clean compact single-row strip for local loopback endpoints (no useless password input or repeated notices).
+		if opt.loopbackNoKey {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text("✓ "+v050Label(lang, "local_no_key_needed")).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(tokInkSecondary), s.Grow(1), s.MinWidth(0))
+				if opt.onTestConn != nil {
+					ui.Row().Style(styleGhostPillBtn, s.NoShrink(true)).Label(opt.testBtnLabel).Disabled(func() bool {
+						return opt.testingSig != nil && opt.testingSig.Get()
+					}).OnClick(opt.onTestConn).Children(func() {
+						ui.Text(c.SettingsTestConnBtn).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(tokAccent), s.NoWrap(true))
+					})
+				}
+			})
+			if opt.connTextSig != nil {
+				ui.Dynamic(func() {
+					msg := strings.TrimSpace(opt.connTextSig.Get())
+					if msg == "" {
+						return
+					}
+					col := tokStatusOKFg
+					if opt.connErrSig != nil && opt.connErrSig.Get() {
+						col = tokStatusDangerFg
+					}
+					ui.Text(msg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
+				})
+			}
+			return
+		}
+
 		// Status header row (NEVER pretends a saved key is missing or swallows Keychain errors!)
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(c.SettingsAPIKey).Style(styleBodyLabel)
@@ -2802,11 +3041,7 @@ func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c 
 			case credUnavailable:
 				renderTinyBadge(modelsV042Label(lang, "key_unavailable"), "warn")
 			default:
-				if opt.loopbackNoKey {
-					renderTinyBadge(c.SettingsKeyOptionalLoopback, "purple")
-				} else {
-					renderTinyBadge(c.SettingsKeyNotSet, "muted")
-				}
+				renderTinyBadge(c.SettingsKeyNotSet, "muted")
 			}
 		})
 
@@ -2819,8 +3054,6 @@ func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c 
 			placeholder = modelsV042Label(lang, "key_saved_placeholder")
 		} else if opt.status.Kind == credReused {
 			placeholder = modelsV042Label(lang, "key_reused_placeholder")
-		} else if opt.loopbackNoKey {
-			placeholder = c.SettingsKeyOptionalLoopback
 		}
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
@@ -2880,11 +3113,47 @@ func renderRoleKeyBlock(ctx *ui.Context, state *SettingsState, lang Language, c 
 				ui.Text(msg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
 			})
 		}
-		ui.Text(modelsV042Label(lang, "save_footer_hint")).Style(styleMutedCaption)
 	})
 }
 
+// renderSelectorChip is the Tier-1 primary selector chip (Providers & Decision Backends: uniform height).
+func renderSelectorChip(label string, selected bool, onClick func()) {
+	bg := tokSurface
+	fg := tokInkSecondary
+	bd := tokBorder
+	wt := s.Medium
+	if selected {
+		bg = tokAccentSoft
+		fg = tokAccent
+		bd = tokAccent
+		wt = s.Semibold
+	}
+	ui.Row().Style(
+		s.Padding(s.Pad(4, 9)),
+		s.Radius(999),
+		s.Background(bg),
+		s.BorderWidth(1),
+		s.BorderColor(bd),
+		s.Align(s.Center),
+		s.Gap(4),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.BorderColor(tokAccent)),
+	).Label(label).AccessSelected(selected).OnClick(onClick).Children(func() {
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
+		if selected {
+			ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(tokAccent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Label("selected-check").AccessHidden(true).Children(func() {
+				ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(s.Hex("#FFFFFF")))
+			})
+		}
+	})
+}
+
+// renderPresetChipStyled is the Tier-2 quick-fill preset chip (strictly uniform height regardless of freeTier).
 func renderPresetChipStyled(label string, selected bool, freeTier bool, onClick func()) {
+	renderPresetChipLabeled(label, label, selected, freeTier, onClick)
+}
+
+func renderPresetChipLabeled(text, accessLabel string, selected bool, freeTier bool, onClick func()) {
 	bg := tokSurface
 	fg := tokInkSecondary
 	bd := tokBorder
@@ -2899,19 +3168,20 @@ func renderPresetChipStyled(label string, selected bool, freeTier bool, onClick 
 		bd = tokAccent
 	}
 	ui.Row().Style(
-		s.Padding(s.Pad(3, 8)),
+		s.Padding(s.Pad(3, 9)),
 		s.Radius(999),
 		s.Background(bg),
 		s.BorderWidth(1),
 		s.BorderColor(bd),
+		s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.BorderColor(tokAccent)),
-	).Label(label).AccessSelected(selected).OnClick(onClick).Children(func() {
+	).Label(accessLabel).AccessSelected(selected).OnClick(onClick).Children(func() {
 		wt := s.Medium
 		if selected {
 			wt = s.Semibold
 		}
-		ui.Text(label).Style(s.FontSize(11), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
+		ui.Text(text).Style(s.FontSize(11), s.FontWeight(wt), s.TextColor(fg), s.NoWrap(true))
 	})
 }
 
@@ -2926,10 +3196,10 @@ func renderModelVersionWithChips(label string, sig *ui.Signal[string], placehold
 		})
 		if len(presets) > 0 {
 			cur := strings.TrimSpace(sig.Get())
-			ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Wrap(true), s.Gap(5)).Children(func() {
 				for _, p := range presets {
 					preset := p
-					renderCompactChip(preset, strings.EqualFold(cur, preset), func() {
+					renderPresetChipStyled(preset, strings.EqualFold(cur, preset), false, func() {
 						sig.Set(preset)
 					})
 				}

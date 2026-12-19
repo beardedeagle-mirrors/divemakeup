@@ -52,6 +52,8 @@ type DisplayChoice struct {
 	ID      string
 	Label   string
 	Primary bool
+	Width   int // Logical pixel width (0 if unknown).
+	Height  int // Logical pixel height (0 if unknown).
 }
 
 // CustomModelPreset describes one 1-click preset for the Custom Multimodal Model provider.
@@ -117,23 +119,29 @@ type SettingsState struct {
 	LiveBarDock  *ui.Signal[string]
 
 	// Tier 1: Realtime / Primary Tutor Model
-	Provider              *ui.Signal[string]
-	QwenRegion            *ui.Signal[string]
-	QwenModel             *ui.Signal[string]
-	WorkspaceID           *ui.Signal[string]
-	GeminiModel           *ui.Signal[string]
-	OpenAIModel           *ui.Signal[string]
-	DoubaoModel           *ui.Signal[string]
-	DoubaoVoice           *ui.Signal[string]
-	CustomProtocol        *ui.Signal[string]
-	CustomBaseURL         *ui.Signal[string]
-	CustomModel           *ui.Signal[string]
-	ShowMoreCustomPresets *ui.Signal[bool]
-	KeyDraft              *ui.Signal[string]
-	KeyConfigured         *ui.Signal[bool]
-	TestingConn           *ui.Signal[bool]
-	ConnResultText        *ui.Signal[string]
-	ConnResultError       *ui.Signal[bool]
+	Provider                *ui.Signal[string]
+	QwenRegion              *ui.Signal[string]
+	QwenModel               *ui.Signal[string]
+	WorkspaceID             *ui.Signal[string]
+	GeminiModel             *ui.Signal[string]
+	OpenAIModel             *ui.Signal[string]
+	DoubaoModel             *ui.Signal[string]
+	DoubaoVoice             *ui.Signal[string]
+	CustomProtocol          *ui.Signal[string]
+	CustomBaseURL           *ui.Signal[string]
+	CustomModel             *ui.Signal[string]
+	PrimaryLocalMode        *ui.Signal[bool] // Explicit UI view state separating Local Engine vs Cloud Custom (Codex P1-3).
+	ShowMoreCustomPresets   *ui.Signal[bool]
+	ShowMoreDecisionPresets *ui.Signal[bool]
+	// In-memory cloud Custom draft cache so toggling Custom <-> Local Engine never loses cloud settings.
+	cloudCustomProtocol string
+	cloudCustomURL      string
+	cloudCustomModel    string
+	KeyDraft            *ui.Signal[string]
+	KeyConfigured       *ui.Signal[bool]
+	TestingConn         *ui.Signal[bool]
+	ConnResultText      *ui.Signal[string]
+	ConnResultError     *ui.Signal[bool]
 
 	// Tier 2: L1 Decision Model
 	DecisionStrategy        *ui.Signal[string]
@@ -312,6 +320,16 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 	shareCopy := cfg.Share
 	emptySB := []string{}
 	kv := NewV042KeyVault(cfg, keyConfigured)
+	_, isManagedLocal := cfg.LocalLLM.MatchManagedLocalMode(customURL)
+	primaryLocalMode := cfg.Provider.Active == config.ProviderCustom && isManagedLocal
+	cloudProto := customProto
+	cloudURL := customURL
+	cloudMod := customModel
+	if isManagedLocal {
+		cloudProto = string(config.CustomProtocolOpenAI)
+		cloudURL = config.DefaultCustomBaseURL
+		cloudMod = config.DefaultCustomModel
+	}
 	return &SettingsState{
 		Lang:                    langSig,
 		LangPref:                ui.NewSignal(langPref),
@@ -329,7 +347,12 @@ func NewSettingsState(langSig *ui.Signal[Language], initialCfg config.Config, ke
 		CustomProtocol:          ui.NewSignal(customProto),
 		CustomBaseURL:           ui.NewSignal(customURL),
 		CustomModel:             ui.NewSignal(customModel),
+		PrimaryLocalMode:        ui.NewSignal(primaryLocalMode),
 		ShowMoreCustomPresets:   ui.NewSignal(false),
+		ShowMoreDecisionPresets: ui.NewSignal(false),
+		cloudCustomProtocol:     cloudProto,
+		cloudCustomURL:          cloudURL,
+		cloudCustomModel:        cloudMod,
 		KeyDraft:                ui.NewSignal(""),
 		KeyConfigured:           ui.NewSignal(keyConfigured),
 		TestingConn:             ui.NewSignal(false),
@@ -677,6 +700,17 @@ func (st *SettingsState) syncFromConfigCore(cfg config.Config, keyConfigured boo
 		}
 		st.CustomModel.Set(m)
 	}
+	_, isManagedLocal := clean.LocalLLM.MatchManagedLocalMode(clean.Provider.CustomBaseURL)
+	if st.PrimaryLocalMode != nil {
+		st.PrimaryLocalMode.Set(clean.Provider.Active == config.ProviderCustom && isManagedLocal)
+	}
+	if !isManagedLocal {
+		if u := strings.TrimSpace(clean.Provider.CustomBaseURL); u != "" {
+			st.cloudCustomProtocol = string(clean.Provider.EffectiveCustomProtocol())
+			st.cloudCustomURL = u
+			st.cloudCustomModel = defaultIfEmpty(strings.TrimSpace(clean.Provider.CustomModel), config.DefaultCustomModel)
+		}
+	}
 	if st.DoubaoModel != nil {
 		m := strings.TrimSpace(clean.Provider.DoubaoModel)
 		if m == "" {
@@ -834,6 +868,147 @@ func (st *SettingsState) currentShareConfig() config.ShareConfig {
 		return *ptr
 	}
 	return config.ShareConfig{AuthorizedDisplayIDs: []string{}}
+}
+
+// SelectPrimaryLocalEngine switches the Primary model view to the unified Local Engine mode
+// (preserving any cloud Custom draft in memory so switching back never loses cloud settings; Codex P1-3).
+func (st *SettingsState) SelectPrimaryLocalEngine(mode config.LocalRuntimeMode) {
+	if st == nil {
+		return
+	}
+	if mode == "" && st.LocalLLM != nil {
+		mode = st.LocalLLM.EffectiveMode()
+	}
+	if mode == "" {
+		mode = config.LocalRuntimeEmbedded
+	}
+	// Snapshot cloud Custom draft before overwriting CustomBaseURL/Model with local loopback.
+	curURL := strings.TrimSpace(signalStr(st.CustomBaseURL))
+	if st.PrimaryLocalMode == nil || !st.PrimaryLocalMode.Get() {
+		if curURL != "" && !config.IsLoopbackEndpoint(curURL) {
+			st.cloudCustomProtocol = defaultIfEmpty(strings.TrimSpace(signalStr(st.CustomProtocol)), string(config.CustomProtocolOpenAI))
+			st.cloudCustomURL = curURL
+			st.cloudCustomModel = defaultIfEmpty(strings.TrimSpace(signalStr(st.CustomModel)), config.DefaultCustomModel)
+		}
+	}
+	if st.LocalLLM != nil {
+		st.LocalLLM.RuntimeMode.Set(string(mode))
+		if mode == config.LocalRuntimeEmbedded {
+			st.LocalLLM.Enabled.Set(true)
+		}
+	}
+	baseURL, model, _ := st.LocalLLM.ResolvedEndpointAndModel(mode)
+	if model == "" {
+		model = config.DefaultOllamaVisionModel
+	}
+	st.Provider.Set(string(config.ProviderCustom))
+	if st.PrimaryLocalMode != nil {
+		st.PrimaryLocalMode.Set(true)
+	}
+	if st.CustomProtocol != nil {
+		st.CustomProtocol.Set(string(config.CustomProtocolOpenAI))
+	}
+	if st.CustomBaseURL != nil {
+		st.CustomBaseURL.Set(baseURL)
+	}
+	if st.CustomModel != nil {
+		st.CustomModel.Set(model)
+	}
+	st.setConnResult("", false)
+	st.refreshAllKeyStatuses()
+}
+
+// SelectPrimaryCustomCloud switches the Primary model view to Custom Cloud API mode, restoring the
+// user's last non-local cloud Custom draft whenever currently pointing at a managed local endpoint
+// (including across intermediate hops like Custom -> Local Engine -> Qwen -> Custom; Codex P1-4 / Pi P2-1).
+func (st *SettingsState) SelectPrimaryCustomCloud() {
+	if st == nil {
+		return
+	}
+	wasLocal := st.PrimaryLocalMode != nil && st.PrimaryLocalMode.Get()
+	_, curIsManagedLocal := st.currentLocalLLMConfig().MatchManagedLocalMode(signalStr(st.CustomBaseURL))
+	st.Provider.Set(string(config.ProviderCustom))
+	if st.PrimaryLocalMode != nil {
+		st.PrimaryLocalMode.Set(false)
+	}
+	if wasLocal || curIsManagedLocal {
+		proto := defaultIfEmpty(st.cloudCustomProtocol, string(config.CustomProtocolOpenAI))
+		url := defaultIfEmpty(st.cloudCustomURL, config.DefaultCustomBaseURL)
+		mod := defaultIfEmpty(st.cloudCustomModel, config.DefaultCustomModel)
+		if st.CustomProtocol != nil {
+			st.CustomProtocol.Set(proto)
+		}
+		if st.CustomBaseURL != nil {
+			st.CustomBaseURL.Set(url)
+		}
+		if st.CustomModel != nil {
+			st.CustomModel.Set(mod)
+		}
+	}
+	st.setConnResult("", false)
+	st.refreshAllKeyStatuses()
+}
+
+// SyncPrimaryModelIfMatchingLocalMode keeps Primary CustomModel synchronized when the user picks
+// a different model for the local backend that Primary is already using (Codex P2-5).
+func (st *SettingsState) SyncPrimaryModelIfMatchingLocalMode(mode config.LocalRuntimeMode, model string) {
+	if st == nil || strings.TrimSpace(model) == "" {
+		return
+	}
+	if config.ProviderID(signalStr(st.Provider)) != config.ProviderCustom {
+		return
+	}
+	if matched, ok := st.currentLocalLLMConfig().MatchManagedLocalMode(signalStr(st.CustomBaseURL)); ok && matched == mode {
+		if st.CustomModel != nil {
+			st.CustomModel.Set(strings.TrimSpace(model))
+		}
+	}
+}
+
+// ApplyLocalEngineToRole points an optional role ("decision", "planner", "grounding") at the
+// requested local runtime mode WITHOUT mutating shared LocalLLM.RuntimeMode (Pi P1-2), so Primary's
+// local runtime state can never drift out of sync with CustomBaseURL.
+func (st *SettingsState) ApplyLocalEngineToRole(role string, mode config.LocalRuntimeMode) {
+	if st == nil {
+		return
+	}
+	if mode == "" && st.LocalLLM != nil {
+		mode = st.LocalLLM.EffectiveMode()
+	}
+	if mode == "" {
+		mode = config.LocalRuntimeEmbedded
+	}
+	baseURL, model, _ := st.LocalLLM.ResolvedEndpointAndModel(mode)
+	if model == "" {
+		model = config.DefaultOllamaVisionModel
+	}
+	switch role {
+	case "decision":
+		st.DecisionBackend.Set(string(config.DecisionBackendStructured))
+		st.DecisionStructuredURL.Set(baseURL)
+		st.DecisionStructuredModel.Set(model)
+		st.setDecisionConnResult("", false)
+	case "planner":
+		st.PlannerProtocol.Set(string(config.CustomProtocolOpenAI))
+		st.PlannerBaseURL.Set(baseURL)
+		st.PlannerModel.Set(model)
+		st.setPlannerConnResult("", false)
+	case "grounding":
+		if st.V030 != nil {
+			st.V030.GroundingBaseURL.Set(baseURL)
+			st.V030.GroundingModel.Set(model)
+		}
+	}
+	st.refreshAllKeyStatuses()
+}
+
+// currentLocalLLMConfig returns a lightweight LocalLLMConfig view from UI signals (read-only).
+func (st *SettingsState) currentLocalLLMConfig() config.LocalLLMConfig {
+	var cfg config.Config
+	if st != nil && st.LocalLLM != nil {
+		st.LocalLLM.ApplyToConfig(&cfg)
+	}
+	return cfg.LocalLLM
 }
 
 func (st *SettingsState) isDisplaySelected(displayID string) bool {
@@ -1477,10 +1652,15 @@ func parseResolutionToken(tok string) (string, bool) {
 func splitDisplayMeta(choice DisplayChoice, c Copy) (name, meta string) {
 	lbl := strings.TrimSpace(choice.Label)
 	var res string
+	if choice.Width > 0 && choice.Height > 0 {
+		res = fmt.Sprintf("%d × %d", choice.Width, choice.Height)
+	}
 	if idx := strings.LastIndex(lbl, "("); idx > 0 && strings.HasSuffix(lbl, ")") {
 		inner := strings.TrimSpace(lbl[idx+1 : len(lbl)-1])
 		if parsed, ok := parseResolutionToken(inner); ok {
-			res = parsed
+			if res == "" {
+				res = parsed
+			}
 		}
 		lbl = strings.TrimSpace(lbl[:idx])
 	}
@@ -2220,7 +2400,7 @@ func renderAboutSupportReportCard(ctx *ui.Context, state *SettingsState) {
 						txt, err := state.OnBuildSupportReport()
 						ctx.Post(func() {
 							if err != nil {
-								state.SupportReportStatus.Set(err.Error())
+								state.SupportReportStatus.Set(v050Label(state.Lang.Get(), "err_support_report_failed"))
 								state.SupportReportError.Set(true)
 								return
 							}
@@ -2241,7 +2421,7 @@ func renderAboutSupportReportCard(ctx *ui.Context, state *SettingsState) {
 					txt, outPath, err := state.OnExportSupportReport()
 					ctx.Post(func() {
 						if err != nil {
-							state.SupportReportStatus.Set(err.Error())
+							state.SupportReportStatus.Set(v050Label(state.Lang.Get(), "err_support_report_failed"))
 							state.SupportReportError.Set(true)
 							return
 						}
@@ -2393,8 +2573,15 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 		}
 	})
 
-	// Visual Display Picker Section
+	// Visual Display Picker Section (v0.5.2 sculpted 16:10 monitor cards + honest authorization mode)
 	ui.Text(c.SettingsDisplaysSec).Style(styleSectionTitle)
+	lang = state.Lang.Get()
+	share := state.currentShareConfig()
+	if share.DefaultShareMode == domain.ShareFollowActive && share.AuthorizedDisplayIDs == nil {
+		ui.Text(v050Label(lang, "screen_mode_follow_active")).Style(styleMutedCaption)
+	} else {
+		ui.Text(v050Label(lang, "screen_mode_explicit")).Style(styleMutedCaption)
+	}
 	choices := state.currentDisplays()
 	if len(choices) == 0 {
 		ui.Row().Style(styleCard, s.Align(s.Center)).Children(func() {
@@ -2404,7 +2591,7 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 		return
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Wrap(true)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(14), s.Wrap(true)).Children(func() {
 		for _, ch := range choices {
 			choice := ch
 			selected := state.isDisplaySelected(choice.ID)
@@ -2413,10 +2600,12 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 			if clickLabel == "" {
 				clickLabel = dispName
 			}
+			// Bounded card width (252px, shrinks gracefully on narrow windows) prevents 9:1 stretching on single-display MacBooks.
 			cardStyle := s.Of(
+				s.Width(252),
 				s.MinWidth(210),
-				s.Grow(1),
-				s.Padding(12),
+				s.MaxWidth(260),
+				s.Padding(14),
 				s.Gap(10),
 				s.Radius(14),
 				s.Background(tokSurface),
@@ -2431,35 +2620,94 @@ func renderScreenPermsTab(state *SettingsState, lang Language, c Copy) {
 			ui.Column().Style(cardStyle).Label(clickLabel).AccessSelected(selected).OnClick(func() {
 				state.ToggleDisplay(choice.ID, !selected)
 			}).Children(func() {
+				// Recessed soft stage framing a properly proportioned 16:10 monitor silhouette + stand.
+				stageBg := s.LightDark(s.Hex("#F4F7FB"), s.Hex("#0F1829"))
+				bezelCol := s.LightDark(s.Hex("#CBD5E1"), s.Hex("#334155"))
+				standCol := s.LightDark(s.Hex("#CBD5E1"), s.Hex("#334155"))
 				screenGrad := gradMonitorNeutral
-				screenBorder := tokBorder
 				if selected {
+					stageBg = s.LightDark(s.Hex("#EEF5FF"), s.RGBA(37, 99, 235, 0.12))
+					bezelCol = tokAccent
+					standCol = s.LightDark(s.Hex("#93C5FD"), s.Hex("#3B82F6"))
 					screenGrad = gradMonitorSelected
-					screenBorder = tokAccent
 				}
+
 				ui.Column().Style(
 					s.Width(s.Fill),
-					s.Height(68),
-					s.Padding(8),
-					s.Radius(8),
-					ui.GradientFill(screenGrad),
-					s.BorderWidth(1),
-					s.BorderColor(screenBorder),
+					s.Padding(s.Pad(12, 12, 10, 12)),
+					s.Radius(10),
+					s.Background(stageBg),
+					s.Align(s.Center),
+					s.Gap(0),
 				).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-						ui.Box().Style(s.Width(42), s.Height(14), s.Radius(4), s.Background(s.RGBA(255, 255, 255, 0.72)))
-						ui.Spacer()
-						renderCheckCircle(selected)
+					// 16:10 Monitor Display Panel (176x106)
+					ui.Column().Style(
+						s.Width(176),
+						s.Height(106),
+						s.Radius(8),
+						s.Padding(4),
+						s.Gap(4),
+						ui.GradientFill(screenGrad),
+						s.BorderWidth(2),
+						s.BorderColor(bezelCol),
+						s.Overflow(s.Clip),
+					).Children(func() {
+						// Top macOS/Desktop menu bar strip with subtle window indicator & clear top-right check badge
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Height(18),
+							s.Padding(s.Pad(0, 4)),
+							s.Align(s.Center),
+							s.Radius(4),
+							s.Background(s.LightDark(s.RGBA(255, 255, 255, 0.72), s.RGBA(15, 23, 42, 0.55))),
+						).Children(func() {
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.LightDark(s.Hex("#94A3B8"), s.Hex("#64748B"))))
+							ui.Box().Style(s.Width(4), s.Height(1))
+							ui.Box().Style(s.Width(28), s.Height(5), s.Radius(3), s.Background(s.LightDark(s.Hex("#CBD5E1"), s.Hex("#475569"))))
+							ui.Spacer()
+							if selected {
+								ui.Box().Label("selected-check").AccessHidden(true).Style(
+									s.Width(15), s.Height(15), s.Radius(8), s.NoShrink(true),
+									s.Align(s.Center), s.Justify(s.Center),
+									s.Background(tokAccent),
+								).Children(func() {
+									ui.Icon(iconCheck).Style(s.Width(9), s.Height(9), s.TextColor(s.Hex("#FFFFFF")))
+								})
+							} else {
+								ui.Box().Style(
+									s.Width(15), s.Height(15), s.Radius(8), s.NoShrink(true),
+									s.Background(s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1E293B"))),
+									s.BorderWidth(1.5),
+									s.BorderColor(s.LightDark(s.Hex("#94A3B8"), s.Hex("#64748B"))),
+								)
+							}
+						})
+						// Crisp minimalist workspace mockup inside the display (sidebar + content card)
+						ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Gap(4)).Children(func() {
+							ui.Box().Style(
+								s.Width(44), s.Height(s.Fill), s.Radius(4),
+								s.Background(s.LightDark(s.RGBA(255, 255, 255, 0.56), s.RGBA(255, 255, 255, 0.08))),
+							)
+							ui.Box().Style(
+								s.Grow(1), s.Height(s.Fill), s.Radius(4),
+								s.Background(s.LightDark(s.RGBA(255, 255, 255, 0.78), s.RGBA(255, 255, 255, 0.14))),
+							)
+						})
 					})
-					ui.Spacer()
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-						ui.Box().Style(s.Width(54), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.78)))
-					})
+					// Monitor Stand Neck + Base
+					ui.Box().Style(s.Width(24), s.Height(7), s.Background(standCol))
+					ui.Box().Style(s.Width(64), s.Height(4), s.Radius(2), s.Background(standCol))
 				})
 
-				ui.Column().Style(s.Gap(2), s.Align(s.Start)).Children(func() {
-					ui.Text(dispName).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.NoWrap(true))
-					ui.Text(dispRes).Style(styleMutedCaption)
+				// Display Title, Logical Resolution, and Clear Authorization Status
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3), s.Align(s.Start)).Children(func() {
+					ui.Text(dispName).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(tokInkPrimary), s.NoWrap(true))
+					ui.Text(dispRes).Style(s.FontSize(12), s.TextColor(tokInkSecondary), s.NoWrap(true))
+					if selected {
+						ui.Text("✓ "+v050Label(lang, "screen_badge_authorized")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(tokAccent), s.NoWrap(true))
+					} else {
+						ui.Text(v050Label(lang, "screen_badge_click_select")).Style(s.FontSize(11.5), s.TextColor(tokInkMuted), s.NoWrap(true))
+					}
 				})
 			})
 		}

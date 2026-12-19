@@ -37,7 +37,27 @@ var knownModelCatalog = []ModelCapabilityEntry{
 		FunctionCalling: CapSupported,
 		TypedTextInput:  CapSupported,
 		RecommendedTier: "primary_realtime",
-		HarnessGuidance: "Recommended primary realtime executor for explicit short steps; keep clarification, multi-step decomposition, and post-verification in the harness.",
+		HarnessGuidance: "Official Alibaba Cloud Model Studio Qwen3.8-Omni-Flash-Realtime (verified 2026-12, regions: cn, intl).",
+	},
+	{
+		ModelID:         "qwen3.5-omni-plus-realtime",
+		Provider:        ProviderQwen,
+		AudioInOut:      CapSupported,
+		ScreenVision:    CapSupported,
+		FunctionCalling: CapSupported,
+		TypedTextInput:  CapSupported,
+		RecommendedTier: "primary_realtime",
+		HarnessGuidance: "Official Alibaba Cloud Model Studio Qwen3.5-Omni-Plus-Realtime (verified 2026-12, regions: cn, intl).",
+	},
+	{
+		ModelID:         "qwen3.5-omni-flash-realtime",
+		Provider:        ProviderQwen,
+		AudioInOut:      CapSupported,
+		ScreenVision:    CapSupported,
+		FunctionCalling: CapSupported,
+		TypedTextInput:  CapSupported,
+		RecommendedTier: "primary_realtime",
+		HarnessGuidance: "Official Alibaba Cloud Model Studio Qwen3.5-Omni-Flash-Realtime (verified 2026-12, regions: cn, intl).",
 	},
 	{
 		ModelID:         DefaultGeminiModel,
@@ -47,7 +67,17 @@ var knownModelCatalog = []ModelCapabilityEntry{
 		FunctionCalling: CapSupported,
 		TypedTextInput:  CapSupported,
 		RecommendedTier: "primary_realtime",
-		HarnessGuidance: "Recommended primary realtime executor with strong spoken barge-in recovery; pair with harness clarification & L3 planner for ambiguous or long-horizon tasks.",
+		HarnessGuidance: "Recommended primary realtime executor with strong spoken barge-in recovery (verified 2026-12).",
+	},
+	{
+		ModelID:         "gemini-3.8-live",
+		Provider:        ProviderGemini,
+		AudioInOut:      CapSupported,
+		ScreenVision:    CapSupported,
+		FunctionCalling: CapSupported,
+		TypedTextInput:  CapSupported,
+		RecommendedTier: "primary_realtime",
+		HarnessGuidance: "Official Gemini 3.8 Live multimodal realtime model (verified 2026-12).",
 	},
 	{
 		ModelID:         DefaultOpenAIModel,
@@ -57,7 +87,27 @@ var knownModelCatalog = []ModelCapabilityEntry{
 		FunctionCalling: CapSupported,
 		TypedTextInput:  CapSupported,
 		RecommendedTier: "candidate_realtime",
-		HarnessGuidance: "Native WebSocket realtime adapter verified against wire contract tests; pair with harness clarification & post-verification.",
+		HarnessGuidance: "Native WebSocket realtime adapter verified against wire contract tests (verified 2026-12).",
+	},
+	{
+		ModelID:         "gpt-realtime-2.1-mini",
+		Provider:        ProviderOpenAI,
+		AudioInOut:      CapSupported,
+		ScreenVision:    CapSupported,
+		FunctionCalling: CapSupported,
+		TypedTextInput:  CapSupported,
+		RecommendedTier: "candidate_realtime",
+		HarnessGuidance: "Official OpenAI Realtime 2.1 Mini low-cost multimodal realtime model (verified 2026-12).",
+	},
+	{
+		ModelID:         "gpt-live-1.1",
+		Provider:        ProviderOpenAI,
+		AudioInOut:      CapSupported,
+		ScreenVision:    CapSupported,
+		FunctionCalling: CapSupported,
+		TypedTextInput:  CapSupported,
+		RecommendedTier: "candidate_realtime",
+		HarnessGuidance: "Official OpenAI GPT-Live 1.1 realtime multimodal model (verified 2026-12).",
 	},
 	{
 		ModelID:         "glm-realtime-flash",
@@ -128,6 +178,76 @@ func KnownRealtimeCatalog() []ModelCapabilityEntry {
 	return out
 }
 
+// Single Source of Truth verified preset model IDs for built-in UI quick chips (v0.5.2).
+// Custom text inputs always remain open for arbitrary user-entered model IDs.
+func QwenRealtimePresets() []string {
+	return []string{
+		"qwen3.8-omni-flash-realtime",
+		"qwen3.5-omni-plus-realtime",
+		"qwen3.5-omni-flash-realtime",
+	}
+}
+
+func GeminiRealtimePresets() []string {
+	return []string{
+		"gemini-4-live",
+		"gemini-3.8-live",
+	}
+}
+
+func OpenAIRealtimePresets() []string {
+	return []string{
+		"gpt-realtime-2.1",
+		"gpt-realtime-2.1-mini",
+		"gpt-live-1.1",
+	}
+}
+
+func DoubaoRealtimePresets() []string {
+	return []string{
+		"1.3.0.0",
+	}
+}
+
+func ClefDecisionPresets() []string {
+	return []string{
+		"@cf/cloudflare/clef-flash",
+		"@cf/cloudflare/clef-2",
+	}
+}
+
+// GroundingCloudPreset describes a verified cloud vision-grounding endpoint preset.
+type GroundingCloudPreset struct {
+	ID       string
+	Label    string
+	BaseURL  string
+	Model    string
+	FreeTier bool
+}
+
+func GroundingCloudPresets() []GroundingCloudPreset {
+	return []GroundingCloudPreset{
+		{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
+	}
+}
+
+// SpeechSTTPreset describes a verified speech-to-text preset.
+type SpeechSTTPreset struct {
+	ID       string
+	Provider SpeechSTTProvider
+	BaseURL  string
+	Model    string
+	FreeTier bool
+}
+
+func SpeechSTTPresets() []SpeechSTTPreset {
+	return []SpeechSTTPreset{
+		{ID: "local_whisper", Provider: SpeechSTTLocalWhisper, BaseURL: DefaultSTTBaseURL, Model: DefaultSTTModel},
+		{ID: "groq_whisper", Provider: SpeechSTTOpenAICompat, BaseURL: "https://api.groq.com/openai/v1", Model: "whisper-large-v3", FreeTier: true},
+		{ID: "openai_whisper", Provider: SpeechSTTOpenAICompat, BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini-transcribe"},
+	}
+}
+
 // FreeTierGuideURL returns the official Dive Makeup documentation page listing verified
 // free-tier LLM API providers, quotas, and privacy caveats for the given language code.
 func FreeTierGuideURL(lang string) string {
@@ -162,8 +282,9 @@ var decisionPresets2026 = []DecisionPresetEntry{
 	{ID: "groq_llama", Label: "Groq Llama 3.3 70B", Backend: DecisionBackendStructured, BaseURL: "https://api.groq.com/openai/v1", Model: "llama-3.3-70b-versatile", FreeTier: true},
 	{ID: "siliconflow_qwen3vl", Label: "SiliconFlow Qwen3-VL", Backend: DecisionBackendStructured, BaseURL: "https://api.siliconflow.cn/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", FreeTier: true},
 	{ID: "openrouter_free", Label: "OpenRouter Free Router", Backend: DecisionBackendStructured, BaseURL: "https://openrouter.ai/api/v1", Model: "openrouter/free", FreeTier: true},
-	{ID: "local_embedded", Label: "Local Qwen3-VL 4B", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:18492/v1", Model: "qwen3-vl:4b", Local: true},
-	{ID: "local_ollama", Label: "Ollama Qwen3-VL 4B", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:11434/v1", Model: "qwen3-vl:4b", Local: true},
+	{ID: "local_embedded", Label: "Local Built-in", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:18492/v1", Model: DefaultOllamaVisionModel, Local: true},
+	{ID: "local_ollama", Label: "Ollama", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:11434/v1", Model: DefaultOllamaVisionModel, Local: true},
+	{ID: "local_lmstudio", Label: "LM Studio", Backend: DecisionBackendStructured, BaseURL: "http://127.0.0.1:1234/v1", Model: DefaultOllamaVisionModel, Local: true},
 }
 
 // DecisionPresets returns a copy of all verified 2026 L1 Decision model presets.
@@ -212,6 +333,13 @@ func MigrateDeprecatedModelIDs(cfg Config) (Config, []string) {
 			}
 		}
 		return cur
+	}
+	// Safely migrate historical mistaken preset "qwen3.6-omni-realtime" ONLY when active Qwen
+	// region supports qwen3.8-omni-flash-realtime (cn/intl), so US-region configs never break (Codex P1-8).
+	if strings.EqualFold(strings.TrimSpace(out.Provider.QwenModel), "qwen3.6-omni-realtime") &&
+		(out.Provider.QwenRegion == QwenRegionCN || out.Provider.QwenRegion == QwenRegionIntl) {
+		notes = append(notes, "provider.qwen_model: qwen3.6-omni-realtime -> qwen3.8-omni-flash-realtime")
+		out.Provider.QwenModel = DefaultQwenModel
 	}
 	out.Provider.CustomModel = upgrade("provider.custom_model", out.Provider.CustomBaseURL, DefaultCustomBaseURL, out.Provider.CustomModel)
 	out.Decision.StructuredModel = upgrade("decision.structured_model", out.Decision.StructuredURL, DefaultDecisionStructuredURL, out.Decision.StructuredModel)

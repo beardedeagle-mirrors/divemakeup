@@ -29,6 +29,109 @@ import (
 	"github.com/web-casa/divemakeup/internal/ipc"
 )
 
+// Closed error sentinels for LocalLLMManager (Codex P1-6: never expose raw URLs, presigned query
+// parameters, filesystem paths, or raw child stderr across IPC or UI status fields).
+var (
+	errLocalDisallowedHost      = errors.New("local_llm: disallowed download host")
+	errLocalTooManyRedirects    = errors.New("local_llm: too many HTTP redirects")
+	errLocalSHA256Required      = errors.New("local_llm: missing 64-hex SHA-256 digest")
+	errLocalSHA256Mismatch      = errors.New("local_llm: SHA-256 mismatch")
+	errLocalSymlinkBlocked      = errors.New("local_llm: symlink path blocked")
+	errLocalUnsupportedPlatform = errors.New("local_llm: unsupported platform for prebuilt runtime")
+	errLocalRuntimeMissing      = errors.New("local_llm: runtime binary missing")
+	errLocalUnknownModel        = errors.New("local_llm: unknown model")
+	errLocalModelNotDownloaded  = errors.New("local_llm: model not downloaded")
+	errLocalInvalidAccelerator  = errors.New("local_llm: invalid accelerator")
+	errLocalInvalidGGUFPath     = errors.New("local_llm: invalid gguf path")
+	errLocalPortUnavailable     = errors.New("local_llm: loopback port unavailable")
+	errLocalProcessStartFailed  = errors.New("local_llm: process start failed")
+	errLocalProcessExited       = errors.New("local_llm: process exited prematurely")
+	errLocalHealthTimeout       = errors.New("local_llm: health check timed out")
+	errLocalTokenPersistFailed  = errors.New("local_llm: token persist failed")
+	errLocalManagerClosed       = errors.New("local_llm: manager closed")
+	errLocalDownloadInProgress  = errors.New("local_llm: download already in progress")
+	errLocalDiskIO              = errors.New("local_llm: local file IO failed")
+)
+
+type localHTTPStatusError struct {
+	Code int
+}
+
+func (e localHTTPStatusError) Error() string {
+	return fmt.Sprintf("local_llm: download HTTP %d", e.Code)
+}
+
+// classifyLocalLLMError maps any internal error to a closed, short, secret-free error code safe
+// for IPC transmission and UI localization. Never includes raw URLs, query strings, paths, or stderr.
+func classifyLocalLLMError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var httpErr localHTTPStatusError
+	if errors.As(err, &httpErr) && httpErr.Code >= 100 && httpErr.Code <= 599 {
+		return fmt.Sprintf("local_llm_err:http_status:%d", httpErr.Code)
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "local_llm_err:canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "local_llm_err:network_timeout"
+	case errors.Is(err, errLocalDisallowedHost):
+		return "local_llm_err:disallowed_host"
+	case errors.Is(err, errLocalTooManyRedirects):
+		return "local_llm_err:too_many_redirects"
+	case errors.Is(err, errLocalSHA256Required):
+		return "local_llm_err:sha256_required"
+	case errors.Is(err, errLocalSHA256Mismatch):
+		return "local_llm_err:sha256_mismatch"
+	case errors.Is(err, errLocalSymlinkBlocked):
+		return "local_llm_err:symlink_blocked"
+	case errors.Is(err, errLocalUnsupportedPlatform):
+		return "local_llm_err:unsupported_platform"
+	case errors.Is(err, errLocalRuntimeMissing):
+		return "local_llm_err:runtime_missing"
+	case errors.Is(err, errLocalUnknownModel):
+		return "local_llm_err:unknown_model"
+	case errors.Is(err, errLocalModelNotDownloaded):
+		return "local_llm_err:model_missing"
+	case errors.Is(err, errLocalInvalidAccelerator):
+		return "local_llm_err:invalid_accelerator"
+	case errors.Is(err, errLocalInvalidGGUFPath):
+		return "local_llm_err:invalid_gguf_path"
+	case errors.Is(err, errLocalPortUnavailable):
+		return "local_llm_err:port_unavailable"
+	case errors.Is(err, errLocalProcessStartFailed):
+		return "local_llm_err:process_start_failed"
+	case errors.Is(err, errLocalProcessExited):
+		return "local_llm_err:process_exited"
+	case errors.Is(err, errLocalHealthTimeout):
+		return "local_llm_err:health_timeout"
+	case errors.Is(err, errLocalTokenPersistFailed):
+		return "local_llm_err:token_persist_failed"
+	case errors.Is(err, errLocalManagerClosed):
+		return "local_llm_err:manager_closed"
+	case errors.Is(err, errLocalDownloadInProgress):
+		return "local_llm_err:download_in_progress"
+	case errors.Is(err, errLocalDiskIO):
+		return "local_llm_err:disk_io"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return "local_llm_err:network_timeout"
+		}
+		return "local_llm_err:network_unreachable"
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Timeout() {
+			return "local_llm_err:network_timeout"
+		}
+		return "local_llm_err:network_unreachable"
+	}
+	return "local_llm_err:internal"
+}
+
 const (
 	maxLocalLLMRedirects  = 10
 	maxExtractedRuntimeMB = 256
@@ -108,7 +211,7 @@ func NewLocalLLMManager(binDir, cacheDir string, guard *ChildGuard, logger *slog
 		Timeout:   0, // Downloads use explicit request context cancellation
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxLocalLLMRedirects {
-				return errors.New("local_llm: too many HTTP redirects")
+				return errLocalTooManyRedirects
 			}
 			return validateAllowedDownloadURL(req.URL.String())
 		},
@@ -275,30 +378,76 @@ func (m *LocalLLMManager) Status() ipc.LocalLLMStatusPayload {
 	}
 }
 
-func validateAllowedDownloadURL(raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" {
-		return errors.New("local_llm: download URL must use https")
+func isValidHostnameSyntax(host string) bool {
+	if host == "" || len(host) > 253 || strings.Contains(host, "..") {
+		return false
 	}
-	if u.User != nil {
-		return errors.New("local_llm: download URL must not contain userinfo credentials")
+	if net.ParseIP(host) != nil {
+		return false
 	}
-	host := strings.ToLower(u.Hostname())
+	for _, lbl := range strings.Split(host, ".") {
+		if len(lbl) == 0 || len(lbl) > 63 || lbl[0] == '-' || lbl[len(lbl)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(lbl); i++ {
+			ch := lbl[i]
+			if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isAllowedAssetHost(host string) bool {
 	switch host {
 	case "huggingface.co",
-		"cdn-lfs.hf.co",
-		"cdn-lfs-us-1.hf.co",
-		"cdn-lfs-eu-1.hf.co",
-		"cas-bridge.xethub.hf.co",
+		"hf.co",
 		"hf-mirror.com",
 		"github.com",
 		"objects.githubusercontent.com",
 		"release-assets.githubusercontent.com",
 		"github-releases.githubusercontent.com":
-		return nil
-	default:
-		return fmt.Errorf("local_llm: disallowed download host %q", host)
+		return true
 	}
+	// Narrow controlled asset delivery subdomains for Hugging Face & hf-mirror.com ONLY
+	// (e.g., us.aws.cdn.hf.co, eu.aws.cdn.hf.co, cas-bridge.xethub.hf.co, transfer.xethub.hf.co,
+	// cdn-lfs.hf.co, cdn-lfs-us-1.hf.co, cdn-lfs.huggingface.co, cdn-lfs-us-1.hf-mirror.com).
+	// Keep in sync with scripts/probe_local_downloads.sh.
+	for _, root := range []string{"hf.co", "huggingface.co", "hf-mirror.com"} {
+		if strings.HasSuffix(host, ".cdn."+root) || strings.HasSuffix(host, ".xethub."+root) {
+			return true
+		}
+		if strings.HasSuffix(host, "."+root) {
+			prefix := strings.TrimSuffix(host, "."+root)
+			if !strings.Contains(prefix, ".") && strings.HasPrefix(prefix, "cdn-lfs") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateAllowedDownloadURL enforces HTTPS, no userinfo, default/443 port, RFC 1123 non-IP host,
+// and strict asset-delivery host allowlist for both initial URLs and every redirect hop.
+// Trust boundary note: download cache lives in the current user's 0700 cache directory; system
+// proxy env vars follow http.ProxyFromEnvironment while SHA-256 verification remains mandatory.
+func validateAllowedDownloadURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" {
+		return fmt.Errorf("%w: must use https", errLocalDisallowedHost)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%w: userinfo forbidden", errLocalDisallowedHost)
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return fmt.Errorf("%w: non-443 port forbidden", errLocalDisallowedHost)
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if !isValidHostnameSyntax(host) || !isAllowedAssetHost(host) {
+		return fmt.Errorf("%w: %q", errLocalDisallowedHost, host)
+	}
+	return nil
 }
 
 // StartDownload validates the curated model, starts an asynchronous SHA-256-verified background
@@ -307,14 +456,27 @@ func validateAllowedDownloadURL(raw string) error {
 func (m *LocalLLMManager) StartDownload(modelID string, useMirror bool) (ipc.LocalLLMStatusPayload, error) {
 	spec, ok := config.LookupLocalModel(modelID)
 	if !ok {
-		return m.Status(), fmt.Errorf("local_llm: unknown model %q", modelID)
+		return m.Status(), errors.New(classifyLocalLLMError(errLocalUnknownModel))
 	}
-	if strings.TrimSpace(spec.GGUFSHA256) == "" || (spec.MMProjFile != "" && strings.TrimSpace(spec.MMProjSHA256) == "") {
-		return m.Status(), fmt.Errorf("local_llm: model %q is missing pinned SHA-256 digests (fail-closed)", spec.ID)
+	if !isValidSHA256Hex(spec.GGUFSHA256) || (spec.MMProjFile != "" && !isValidSHA256Hex(spec.MMProjSHA256)) {
+		return m.Status(), errors.New(classifyLocalLLMError(errLocalSHA256Required))
 	}
 	modelsDir := filepath.Join(m.cacheDir, "models")
+	// Pi P2-4: reject symlink cacheDir/modelsDir BEFORE MkdirAll so we never create dirs through symlinks.
+	if err := ensureNonSymlinkIfExists(m.cacheDir); err != nil {
+		return m.Status(), errors.New(classifyLocalLLMError(err))
+	}
+	if err := ensureNonSymlinkIfExists(modelsDir); err != nil {
+		return m.Status(), errors.New(classifyLocalLLMError(err))
+	}
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
-		return m.Status(), fmt.Errorf("local_llm: prepare models dir: %w", err)
+		return m.Status(), errors.New(classifyLocalLLMError(errLocalDiskIO))
+	}
+	if err := ensureNonSymlinkDir(m.cacheDir); err != nil {
+		return m.Status(), errors.New(classifyLocalLLMError(err))
+	}
+	if err := ensureNonSymlinkDir(modelsDir); err != nil {
+		return m.Status(), errors.New(classifyLocalLLMError(err))
 	}
 
 	dlCtx, cancel := context.WithCancel(context.Background())
@@ -322,13 +484,12 @@ func (m *LocalLLMManager) StartDownload(modelID string, useMirror bool) (ipc.Loc
 	if m.closed {
 		m.mu.Unlock()
 		cancel()
-		return m.Status(), errors.New("local_llm: manager is closed")
+		return m.Status(), errors.New(classifyLocalLLMError(errLocalManagerClosed))
 	}
 	if m.downloadingID != "" {
-		activeID := m.downloadingID
 		m.mu.Unlock()
 		cancel()
-		return m.Status(), fmt.Errorf("local_llm: download already in progress (%s)", activeID)
+		return m.Status(), errors.New(classifyLocalLLMError(errLocalDownloadInProgress))
 	}
 	m.downloadingID = spec.ID
 	m.downloadPercent = 0
@@ -353,8 +514,10 @@ func (m *LocalLLMManager) StartDownload(modelID string, useMirror bool) (ipc.Loc
 			m.downloadStatus = "cancelled"
 			m.lastErr = ""
 		} else {
+			code := classifyLocalLLMError(err)
 			m.downloadStatus = "error"
-			m.lastErr = err.Error()
+			m.lastErr = code
+			m.logger.Warn("local_llm download failed", "model", spec.ID, "code", code)
 		}
 		m.mu.Unlock()
 	}()
@@ -405,11 +568,17 @@ func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, spec config.L
 	if rtBin, _ := m.resolveRuntimeBinary(); rtBin == "" {
 		rtSpec, supported := config.CuratedLlamaRuntime(runtime.GOOS, runtime.GOARCH)
 		if !supported {
-			return fmt.Errorf("local_llm: no official prebuilt llama-server available for %s/%s; connect Ollama or LM Studio instead", runtime.GOOS, runtime.GOARCH)
+			return errLocalUnsupportedPlatform
 		}
 		binDir := filepath.Join(m.cacheDir, "bin")
+		if err := ensureNonSymlinkIfExists(binDir); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(binDir, 0o700); err != nil {
-			return fmt.Errorf("local_llm: prepare bin dir: %w", err)
+			return fmt.Errorf("%w: prepare bin dir", errLocalDiskIO)
+		}
+		if err := ensureNonSymlinkDir(binDir); err != nil {
+			return err
 		}
 		jobs = append(jobs, downloadJob{
 			url:       rtSpec.URL,
@@ -438,8 +607,16 @@ func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, spec config.L
 	}
 
 	for idx, job := range jobs {
-		if !job.isArchive && isRegularFile(job.dest) {
-			continue
+		if !job.isArchive {
+			// Codex P0-1: NEVER skip download without verifying the existing file is non-symlink
+			// AND matches the pinned 64-hex SHA-256 digest!
+			ok, verr := verifyRegularFileSHA256(job.dest, job.sha256)
+			if verr != nil {
+				return verr
+			}
+			if ok {
+				continue
+			}
 		}
 		if err := validateAllowedDownloadURL(job.url); err != nil {
 			return err
@@ -458,10 +635,111 @@ func (m *LocalLLMManager) runDownloadPipeline(ctx context.Context, spec config.L
 	return nil
 }
 
+func isValidSHA256Hex(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func ensureNonSymlinkIfExists(dir string) error {
+	clean := filepath.Clean(dir)
+	fi, err := os.Lstat(clean)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("%w: lstat dir", errLocalDiskIO)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return errLocalSymlinkBlocked
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: not a directory", errLocalDiskIO)
+	}
+	return nil
+}
+
+func ensureNonSymlinkDir(dir string) error {
+	clean := filepath.Clean(dir)
+	fi, err := os.Lstat(clean)
+	if err != nil {
+		return fmt.Errorf("%w: stat dir", errLocalDiskIO)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return errLocalSymlinkBlocked
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: not a directory", errLocalDiskIO)
+	}
+	return nil
+}
+
+func rejectExistingSymlink(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("%w: lstat dest", errLocalDiskIO)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return errLocalSymlinkBlocked
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%w: dest not regular file", errLocalDiskIO)
+	}
+	return nil
+}
+
+func verifyRegularFileSHA256(path, wantSHA string) (bool, error) {
+	wantSHA = strings.ToLower(strings.TrimSpace(wantSHA))
+	if !isValidSHA256Hex(wantSHA) {
+		return false, errLocalSHA256Required
+	}
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: lstat existing", errLocalDiskIO)
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		return false, errLocalSymlinkBlocked
+	}
+	if !lfi.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: existing non-regular", errLocalDiskIO)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("%w: open existing", errLocalDiskIO)
+	}
+	defer f.Close()
+	// Codex P1-2: verify opened fd matches Lstat identity to catch Lstat->Open symlink swap.
+	ffi, err := f.Stat()
+	if err != nil || !ffi.Mode().IsRegular() || !os.SameFile(lfi, ffi) {
+		return false, errLocalSymlinkBlocked
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, fmt.Errorf("%w: hash existing", errLocalDiskIO)
+	}
+	return hex.EncodeToString(h.Sum(nil)) == wantSHA, nil
+}
+
 func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPath, wantSHA string, idx, total int) error {
 	wantSHA = strings.ToLower(strings.TrimSpace(wantSHA))
-	if len(wantSHA) != 64 {
-		return fmt.Errorf("local_llm: refusing unverified download without 64-hex SHA-256 digest for %s", filepath.Base(destPath))
+	if !isValidSHA256Hex(wantSHA) {
+		return errLocalSHA256Required
+	}
+	destDir := filepath.Dir(destPath)
+	if err := ensureNonSymlinkDir(destDir); err != nil {
+		return err
+	}
+	if err := rejectExistingSymlink(destPath); err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -474,14 +752,17 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("local_llm: download HTTP %d", resp.StatusCode)
+		return localHTTPStatusError{Code: resp.StatusCode}
 	}
 
-	tmpPath := destPath + ".part"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	// Codex P0-1: Create an exclusive random temporary file via os.CreateTemp (O_CREATE|O_EXCL)
+	// instead of opening a fixed .part path that could be pre-planted as a symlink.
+	f, err := os.CreateTemp(destDir, ".dive-dl-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: create temp", errLocalDiskIO)
 	}
+	tmpPath := f.Name()
+	_ = f.Chmod(0o600)
 	cleanup := true
 	defer func() {
 		if cleanup {
@@ -499,7 +780,7 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				_ = f.Close()
-				return werr
+				return fmt.Errorf("%w: write temp", errLocalDiskIO)
 			}
 			written += int64(n)
 			if contentLen > 0 {
@@ -523,17 +804,23 @@ func (m *LocalLLMManager) downloadFileAtomic(ctx context.Context, rawURL, destPa
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return err
+		return fmt.Errorf("%w: sync temp", errLocalDiskIO)
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return fmt.Errorf("%w: close temp", errLocalDiskIO)
 	}
 	gotSHA := hex.EncodeToString(h.Sum(nil))
 	if gotSHA != wantSHA {
-		return fmt.Errorf("local_llm: SHA-256 mismatch for %s (got %s)", filepath.Base(destPath), gotSHA)
+		return errLocalSHA256Mismatch
+	}
+	if err := ensureNonSymlinkDir(destDir); err != nil {
+		return err
+	}
+	if err := rejectExistingSymlink(destPath); err != nil {
+		return err
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
-		return err
+		return fmt.Errorf("%w: rename dest", errLocalDiskIO)
 	}
 	cleanup = false
 	return nil
@@ -563,7 +850,13 @@ func safeRuntimeTargetName(entryName string) (string, bool) {
 }
 
 func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
+	if err := ensureNonSymlinkIfExists(destBinDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(destBinDir, 0o700); err != nil {
+		return fmt.Errorf("%w: mkdir bin", errLocalDiskIO)
+	}
+	if err := ensureNonSymlinkDir(destBinDir); err != nil {
 		return err
 	}
 	var totalBytes int64
@@ -572,35 +865,62 @@ func extractLlamaRuntimeArchive(archivePath, kind, destBinDir string) error {
 	serverName := llamaServerBinaryName()
 
 	writeFile := func(name string, r io.Reader, execPerm bool) error {
+		// Codex P1-2 / Pi P2-3 / ZCode P2-1: NEVER open fixed destination with O_TRUNC (follows
+		// pre-planted symlinks!). Write to exclusive random temp file, verify target non-symlink, then atomic rename.
+		if err := ensureNonSymlinkDir(destBinDir); err != nil {
+			return err
+		}
 		dst := filepath.Join(destBinDir, name)
+		if err := rejectExistingSymlink(dst); err != nil {
+			return err
+		}
 		perm := os.FileMode(0o600)
 		if execPerm {
 			perm = 0o700
 		}
-		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		out, err := os.CreateTemp(destBinDir, ".extract-*")
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: create extract temp", errLocalDiskIO)
+		}
+		tmpPath := out.Name()
+		cleanup := true
+		defer func() {
+			if cleanup {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+		if err := out.Chmod(perm); err != nil {
+			_ = out.Close()
+			return fmt.Errorf("%w: chmod extract temp", errLocalDiskIO)
 		}
 		lr := io.LimitReader(r, maxBytes-totalBytes+1)
 		n, err := io.Copy(out, lr)
 		if err != nil {
 			_ = out.Close()
-			_ = os.Remove(dst)
-			return err
+			return fmt.Errorf("%w: write extract temp", errLocalDiskIO)
 		}
 		totalBytes += n
 		if totalBytes > maxBytes {
 			_ = out.Close()
-			_ = os.Remove(dst)
 			return errors.New("local_llm: runtime archive exceeded safety size limit")
 		}
 		if err := out.Sync(); err != nil {
 			_ = out.Close()
-			return err
+			return fmt.Errorf("%w: sync extract temp", errLocalDiskIO)
 		}
 		if err := out.Close(); err != nil {
+			return fmt.Errorf("%w: close extract temp", errLocalDiskIO)
+		}
+		if err := ensureNonSymlinkDir(destBinDir); err != nil {
 			return err
 		}
+		if err := rejectExistingSymlink(dst); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpPath, dst); err != nil {
+			return fmt.Errorf("%w: rename extracted file", errLocalDiskIO)
+		}
+		cleanup = false
 		if strings.EqualFold(name, serverName) {
 			foundServer = true
 		}
@@ -749,35 +1069,38 @@ func (m *LocalLLMManager) Start(ctx context.Context, modelID, customGGUF, custom
 	isClosed := m.closed
 	m.mu.Unlock()
 	if isClosed {
-		return m.Status(), errors.New("local_llm: manager is closed")
+		return m.Status(), errors.New(classifyLocalLLMError(errLocalManagerClosed))
 	}
 
 	normAccel, err := validateAccelerator(accel)
 	if err != nil {
-		m.setLastError(err.Error())
-		return m.Status(), err
+		code := classifyLocalLLMError(errLocalInvalidAccelerator)
+		m.setLastError(code)
+		return m.Status(), errors.New(code)
 	}
 
 	rtBin, _ := m.resolveRuntimeBinary()
 	if rtBin == "" {
-		msg := "local_llm: llama-server runtime binary not found (click Download Model to auto-install the verified runtime, or install the Bundled package)"
-		m.setLastError(msg)
-		return m.Status(), errors.New(msg)
+		code := classifyLocalLLMError(errLocalRuntimeMissing)
+		m.setLastError(code)
+		return m.Status(), errors.New(code)
 	}
 
 	var ggufPath, mmprojPath, servedAlias, resolvedID string
 	if strings.TrimSpace(customGGUF) != "" {
 		g, err := validateUserGGUFPath(customGGUF)
 		if err != nil {
-			m.setLastError(err.Error())
-			return m.Status(), err
+			code := classifyLocalLLMError(errLocalInvalidGGUFPath)
+			m.setLastError(code)
+			return m.Status(), errors.New(code)
 		}
 		ggufPath = g
 		if strings.TrimSpace(customMMProj) != "" {
 			mm, err := validateUserGGUFPath(customMMProj)
 			if err != nil {
-				m.setLastError(err.Error())
-				return m.Status(), err
+				code := classifyLocalLLMError(errLocalInvalidGGUFPath)
+				m.setLastError(code)
+				return m.Status(), errors.New(code)
 			}
 			mmprojPath = mm
 		}
@@ -790,15 +1113,37 @@ func (m *LocalLLMManager) Start(ctx context.Context, modelID, customGGUF, custom
 		}
 		spec, ok := config.LookupLocalModel(lookupID)
 		if !ok {
-			msg := fmt.Sprintf("local_llm: unknown model %q", lookupID)
-			m.setLastError(msg)
-			return m.Status(), errors.New(msg)
+			code := classifyLocalLLMError(errLocalUnknownModel)
+			m.setLastError(code)
+			return m.Status(), errors.New(code)
 		}
 		g, mm, _, found := m.resolveModelFiles(spec)
 		if !found {
-			msg := fmt.Sprintf("local_llm: model %s is not downloaded yet", spec.ID)
-			m.setLastError(msg)
-			return m.Status(), errors.New(msg)
+			code := classifyLocalLLMError(errLocalModelNotDownloaded)
+			m.setLastError(code)
+			return m.Status(), errors.New(code)
+		}
+		// Codex P1-1: verify curated model SHA-256 integrity on Start() before executing llama-server
+		// so tampered/corrupt cached GGUF or mmproj files are rejected fail-closed!
+		if okHash, herr := verifyRegularFileSHA256(g, spec.GGUFSHA256); herr != nil {
+			code := classifyLocalLLMError(herr)
+			m.setLastError(code)
+			return m.Status(), errors.New(code)
+		} else if !okHash {
+			code := classifyLocalLLMError(errLocalSHA256Mismatch)
+			m.setLastError(code)
+			return m.Status(), errors.New(code)
+		}
+		if mm != "" && spec.MMProjSHA256 != "" {
+			if okHash, herr := verifyRegularFileSHA256(mm, spec.MMProjSHA256); herr != nil {
+				code := classifyLocalLLMError(herr)
+				m.setLastError(code)
+				return m.Status(), errors.New(code)
+			} else if !okHash {
+				code := classifyLocalLLMError(errLocalSHA256Mismatch)
+				m.setLastError(code)
+				return m.Status(), errors.New(code)
+			}
 		}
 		ggufPath = g
 		mmprojPath = mm
@@ -818,8 +1163,9 @@ func (m *LocalLLMManager) Start(ctx context.Context, modelID, customGGUF, custom
 
 	port, err := pickFreeLoopbackPort(preferredPort)
 	if err != nil {
-		m.setLastError(err.Error())
-		return m.Status(), err
+		code := classifyLocalLLMError(errLocalPortUnavailable)
+		m.setLastError(code)
+		return m.Status(), errors.New(code)
 	}
 
 	// Mint a fresh per-launch 256-bit Bearer token passed via LLAMA_API_KEY env var
@@ -827,8 +1173,9 @@ func (m *LocalLLMManager) Start(ctx context.Context, modelID, customGGUF, custom
 	// processes cannot call the loopback inference server unauthenticated.
 	rawTok := make([]byte, 32)
 	if _, err := rand.Read(rawTok); err != nil {
-		m.setLastError("local_llm: failed to generate auth token")
-		return m.Status(), fmt.Errorf("local_llm: mint api token: %w", err)
+		code := classifyLocalLLMError(errLocalTokenPersistFailed)
+		m.setLastError(code)
+		return m.Status(), errors.New(code)
 	}
 	tokenStr := "dive-local-" + hex.EncodeToString(rawTok)
 	config.ZeroBytes(rawTok)
@@ -860,8 +1207,10 @@ func (m *LocalLLMManager) Start(ctx context.Context, modelID, customGGUF, custom
 	mp, err := startManaged(cmd)
 	if err != nil {
 		config.ZeroBytes(tokenBytes)
-		m.setLastError(err.Error())
-		return m.Status(), fmt.Errorf("local_llm: start llama-server: %w", err)
+		code := classifyLocalLLMError(errLocalProcessStartFailed)
+		m.setLastError(code)
+		m.logger.Warn("local_llm failed to start managed llama-server", "code", code, "port", port)
+		return m.Status(), errors.New(code)
 	}
 	if m.guard != nil && mp.pid() > 0 {
 		if err := m.guard.Attach(mp.pid()); err != nil {
@@ -912,11 +1261,13 @@ func (m *LocalLLMManager) Start(ctx context.Context, modelID, customGGUF, custom
 		if closedNow {
 			break
 		}
-		if exited, werr := mp.waitTimeout(50 * time.Millisecond); exited {
+		if exited, _ := mp.waitTimeout(50 * time.Millisecond); exited {
 			m.clearProcIfMatch(mp)
-			msg := fmt.Sprintf("local_llm: llama-server exited prematurely (%v): %s", werr, strings.TrimSpace(stderrCap.String()))
-			m.setLastError(msg)
-			return m.Status(), errors.New(msg)
+			// Codex P1-6: never forward raw child stderr over IPC or into UI ErrorText.
+			code := classifyLocalLLMError(errLocalProcessExited)
+			m.setLastError(code)
+			m.logger.Warn("local_llm llama-server exited prematurely", "code", code, "port", port, "stderr_bytes", len(stderrCap.String()))
+			return m.Status(), errors.New(code)
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 		req.Header.Set("Authorization", "Bearer "+tokenStr)
@@ -933,20 +1284,20 @@ func (m *LocalLLMManager) Start(ctx context.Context, modelID, customGGUF, custom
 	if !ready {
 		mp.stopBounded(2 * time.Second)
 		m.clearProcIfMatch(mp)
-		msg := "local_llm: timed out waiting for llama-server /health readiness"
+		code := classifyLocalLLMError(errLocalHealthTimeout)
 		if ctx.Err() != nil {
-			msg = "local_llm: startup cancelled before /health readiness"
+			code = classifyLocalLLMError(context.Canceled)
 		}
-		m.setLastError(msg)
-		return m.Status(), errors.New(msg)
+		m.setLastError(code)
+		return m.Status(), errors.New(code)
 	}
 
 	if err := config.WriteManagedLocalTokenFile(m.TokenFilePath(), port, tokenStr); err != nil {
 		mp.stopBounded(2 * time.Second)
 		m.clearProcIfMatch(mp)
-		msg := fmt.Sprintf("local_llm: persist runtime auth token failed: %v", err)
-		m.setLastError(msg)
-		return m.Status(), errors.New(msg)
+		code := classifyLocalLLMError(errLocalTokenPersistFailed)
+		m.setLastError(code)
+		return m.Status(), errors.New(code)
 	}
 
 	m.mu.Lock()
