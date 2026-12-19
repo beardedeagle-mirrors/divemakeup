@@ -24,7 +24,7 @@
 <p>
   <a href="#为什么选择-dive-makeup-作为-skydive-开源替代">Skydive 替代对比</a> ·
   <a href="#产品真实截图">产品截图</a> ·
-  <a href="#v051-核心升级">v0.5.1 升级亮点</a> ·
+  <a href="#v052-核心升级">v0.5.2 升级亮点</a> ·
   <a href="#下载与平台支持">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#多进程纵深隔离架构">架构与安全</a> ·
@@ -40,7 +40,7 @@
 
 如果您喜欢 **OpenAI Skydive** 的实时屏幕画圈指引与语音桌面协作体验，但希望在 **Windows 10/11**、**macOS 14+** 与 **Linux** 上开箱使用，或者需要 **完全开源可审计**、**自带 API Key（BYOK）自由选模型** 与 **$0 本地教学引导**，**Dive Makeup** 正是为此洁净室从零打造的 **Skydive 开源替代方案**：
 
-| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.5.1（开源跨平台替代方案） |
+| 对比维度 | OpenAI Skydive（闭源商业版） | Dive Makeup v0.5.2（开源跨平台替代方案） |
 | :--- | :--- | :--- |
 | **系统支持** | 首发仅限 macOS 26+ | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **开源与架构** | ChatGPT 内嵌闭源客户端 | **100% 洁净室 Apache-2.0** 纯 Go + MyGo `v1.0.0-beta.14` 原生 GPU（约 30 MB 内存，零 Electron / WebView） |
@@ -52,7 +52,7 @@
 
 ## 产品真实截图
 
-以下截图全部采集自 Dive Makeup `v0.5.1` 在真实 macOS 14 Sonoma（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
+以下截图全部采集自 Dive Makeup `v0.5.2` 在真实 macOS 14 Sonoma（2× Retina CoreText 苹方 / SF Pro 原生字体）与 Windows 11 24H2（Direct3D 11）上的实际运行画面：
 
 <table>
   <tr>
@@ -127,12 +127,13 @@
 
 ---
 
-## v0.5.1 核心升级
+## v0.5.2 核心升级
 
-`v0.5.1` 在 `v0.5.0` **双栏大师模型工作室与内置本地 LLM 引擎**（Thin 精简包 + Bundled 预置模型包）基础上，正式落地 **豆包实时语音原生适配**、全链路 **OpenAI `/v1/responses`（强制 `store: false`）**、跨平台焦点/音频韧性加固，以及 5 项纯 Go **Voice UX 全双工语音交互引擎**：
+`v0.5.2` 将 **本地引擎（内置引擎 / Ollama / LM Studio）** 统一提升为主模型与 L1/L2/L3 全角色的一级原生入口，全面加固本地模型 CDN 下载安全与封闭错误码、清理并核实单一数据源模型目录、对双栏模型工作室完成视觉降噪与芯片等高统一，并重绘了 16:10 比例多显示器授权卡片；延续 `v0.5.0 – v0.5.1` 的 **豆包实时语音原生适配**、全链路 **OpenAI `/v1/responses`（强制 `store: false`）** 与 5 项纯 Go **Voice UX 全双工语音交互引擎**：
 
-| 能力支柱 | v0.5.0 – v0.5.1 已落地能力 |
+| 能力支柱 | v0.5.0 – v0.5.2 已落地能力 |
 | :--- | :--- |
+| **统一本地引擎、下载安全与视觉降噪（`v0.5.2`）** | 主模型与 L1/L2/L3 统一接入 **本地引擎（内置引擎 / Ollama / LM Studio）**，严格隔离本机回环凭据并无损保留云端自定义草稿；加固 HTTPS/443 CDN 重定向白名单（`xethub` / `cdn-lfs` / GitHub Releases，17/17 实链探测通过）、symlink 防护与 `Start()` 模型 SHA-256 校验，以封闭错误码 `local_llm_err:*` 彻底杜绝预签名 URL/路径/stderr 泄露；移除幻觉模型并收口核实版单一目录，统一两级等高芯片与折叠式信息层级，并重绘 252px 16:10 比例显示器授权卡片。 |
 | **豆包实时原生接入与 Responses API** | 新增 **`Doubao-Seed-Realtime-1.0`** 官方 JSON V3 实时主模型适配器，严格隔离豆包语音（`openspeech.bytedance.com`）与火山方舟（Ark）双密钥槽、支持响应 ID 隔离与静音保活提示；自定义主模型、L3 规划器与 `dive-runtime` 全链路支持 **OpenAI `/v1/responses`**（强制 `"store": false`）。 |
 | **纯 Go Voice UX 全双工引擎** | 统一 `MicArbiter` / `MicLease` 与生产态 Hands-Free 连续采集；两级空闲省 Token（**60s 软休眠 + 400ms Pre-roll 环形预缓冲**零重复零丢首字本地唤醒、**10 分钟硬超时自动断开**）；解码器读出驱动的 `PlaybackReference` + 可选实验性 `CorrelatedEchoFilter`；按真实能力分层的四态 `TurnJudge`；零自由文本纯枚举 `SessionLedger` + `PoliteScheduler`；以及零联网离线评测 `dive-launcher --replay-turns`。 |
 | **双栏大师工作室与内嵌本地大模型** | 左栏按角色分组 + 必填/可选徽章，支持全角色草稿态可取消一键连通性测试、920×640 紧凑预设折叠、内嵌 `llama-server` 本地 GGUF 引擎（Thin / Bundled 双包发布）、macOS 默认可截屏与 Windows 原生图标，并提供完整 8 语种软件界面与多语言 README。 |
@@ -141,7 +142,7 @@
 <details>
 <summary><strong>v0.4.1 – v0.4.2 里程碑回顾（Glacier Silk 视觉、S01–S32 安全与签名）</strong></summary>
 
-`v0.5.1` 基于 **MyGo `v1.0.0-beta.14`** 全面重构了模型配置体验，新增 Glacier Silk 质感视觉打磨与 Apple Developer ID 签名公证正式版，并将对抗安全矩阵强化至 **S01–S32**：
+`v0.4.2` 基于 **MyGo `v1.0.0-beta.14`** 全面重构了模型配置体验，新增 Glacier Silk 质感视觉打磨与 Apple Developer ID 签名公证正式版，并将对抗安全矩阵强化至 **S01–S32**：
 
 | 能力支柱 | v0.4.1 – v0.4.2 已落地能力 |
 | :--- | :--- |
@@ -232,9 +233,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # 本地构建可复现桌面安装包
-VERSION=0.5.1 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>

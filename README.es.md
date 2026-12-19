@@ -24,7 +24,7 @@
 <p>
   <a href="#buscas-una-alternativa-open-source-a-skydive">Alternativa a Skydive</a> ·
   <a href="#capturas-del-producto">Capturas</a> ·
-  <a href="#novedades-en-v051">Novedades v0.5.1</a> ·
+  <a href="#novedades-en-v052">Novedades v0.5.2</a> ·
   <a href="#descargas-y-plataformas-compatibles">Descargas</a> ·
   <a href="#inicio-rápido">Inicio rápido</a> ·
   <a href="#arquitectura-y-aislamiento">Arquitectura</a> ·
@@ -40,7 +40,7 @@
 
 Si te gusta el flujo de anotación de pantalla en vivo y guía por voz impulsado por **OpenAI Skydive**, pero necesitas **soporte para Windows 10/11 y Linux**, **compatibilidad con macOS 14+**, **auditabilidad open-source total** o **traer tus propios modelos (BYOK) y tutoría local de $0**, **Dive Makeup** está construido desde cero exactamente para ese propósito:
 
-| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.5.1 (Alternativa Open-Source) |
+| Dimensión | OpenAI Skydive (Propietario) | Dive Makeup v0.5.2 (Alternativa Open-Source) |
 | :--- | :--- | :--- |
 | **Sistemas soportados** | Solo macOS 26+ en el lanzamiento | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **Licencia y runtime** | Cliente cerrado dentro de ChatGPT | **100 % Clean-Room Apache-2.0** Go puro + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, sin Electron/WebView) |
@@ -127,12 +127,13 @@ Todas las capturas siguientes fueron tomadas directamente de Dive Makeup ejecut�
 
 ---
 
-## Novedades en v0.5.1
+## Novedades en v0.5.2
 
 `v0.5.1` amplía el **Estudio de Modelos Master-Detail** y el **motor LLM local integrado** (Thin y Bundled) de `v0.5.0` con **Doubao-Seed-Realtime-1.0** nativo, **OpenAI `/v1/responses` (`store: false`)**, recuperación robusta de foco/WASAPI y un **motor Voice UX full-duplex en Go puro**:
 
-| Pilar | Capacidades en v0.5.0 – v0.5.1 |
+| Pilar | Capacidades en v0.5.0 – v0.5.2 |
 | :--- | :--- |
+| **Motor local unificado, descargas CDN endurecidas y UI limpia (`v0.5.2`)** | **Motor local (Integrado / Ollama / LM Studio)** unificado en modelo principal y L1/L2/L3 con aislamiento estricto de credenciales loopback; lista blanca CDN HTTPS/443 endurecida, verificación SHA-256 al iniciar y códigos cerrados `local_llm_err:*` sin fuga de URLs firmadas; catálogo verificado único, chips de altura uniforme y tarjetas de pantalla 16:10. |
 | **Doubao Realtime y Responses API** | Proveedor nativo **`Doubao-Seed-Realtime-1.0`** JSON V3 (claves aisladas de Volcengine Ark + avisos de silencio) y soporte completo de **OpenAI `/v1/responses`** con `store: false`. |
 | **Motor Voice UX Full-Duplex** | `MicArbiter` unificado + captura Hands-Free, ahorro en 2 niveles (suspensión suave 60s + Pre-roll 400ms / desconexión 10m), `CorrelatedEchoFilter` opt-in, `TurnJudge` de 4 estados, `SessionLedger` sin texto libre + `PoliteScheduler` y `--replay-turns` offline. |
 | **Estudio Master-Detail** | Distinción clara entre el modelo principal obligatorio y roles opcionales (L1 / L2 / L3 / Voz / Motor local / Claves), modelos personalizados en cada rol y guía de tiers gratuitos. |
@@ -194,9 +195,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.1 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>

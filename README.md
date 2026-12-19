@@ -24,7 +24,7 @@
 <p>
   <a href="#looking-for-an-open-source-skydive-alternative">Skydive Alternative</a> ·
   <a href="#product-screenshots">Screenshots</a> ·
-  <a href="#whats-new-in-v051">What's New in v0.5.1</a> ·
+  <a href="#whats-new-in-v052">What's New in v0.5.2</a> ·
   <a href="#downloads--platform-support">Downloads</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#architecture--isolation">Architecture</a> ·
@@ -40,7 +40,7 @@
 
 If you like the live screen-annotation and voice-guided desktop workflow pioneered by **OpenAI Skydive**, but need **Windows 10/11 &amp; Linux support**, **macOS 14+ compatibility**, **open-source auditability**, or **bring-your-own models (BYOK) &amp; local `$0` tutoring**, **Dive Makeup** is built cleanly from scratch for that exact role:
 
-| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.5.1 (Open-Source Alternative) |
+| Dimension | OpenAI Skydive (Proprietary) | Dive Makeup v0.5.2 (Open-Source Alternative) |
 | :--- | :--- | :--- |
 | **OS Support** | macOS 26+ only at launch | **macOS 14+ (`arm64`/`amd64`)**, **Windows 10/11 (`amd64`/`arm64`)**, **Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **License &amp; Runtime** | Closed-source companion inside ChatGPT | **100% Clean-Room Apache-2.0** pure Go + MyGo `v1.0.0-beta.14` Native GPU (~30 MB RSS, zero Electron / WebView) |
@@ -52,7 +52,7 @@ If you like the live screen-annotation and voice-guided desktop workflow pioneer
 
 ## Product Screenshots
 
-Every screenshot below is captured directly from Dive Makeup `v0.5.1` running natively on macOS 14 Sonoma (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
+Every screenshot below is captured directly from Dive Makeup `v0.5.2` running natively on macOS 14 Sonoma (2× Retina CoreText SF Pro) and Windows 11 24H2 (Direct3D 11).
 
 <table>
   <tr>
@@ -127,12 +127,13 @@ Every screenshot below is captured directly from Dive Makeup `v0.5.1` running na
 
 ---
 
-## What's New in v0.5.1
+## What's New in v0.5.2
 
-`v0.5.1` builds on the `v0.5.0` **Master-Detail Model Studio & Embedded Local LLM Engine** (Thin & Bundled distributions) with native **Doubao-Seed-Realtime-1.0**, full-chain **OpenAI `/v1/responses` (`store: false`)**, hardened macOS/Windows focus & audio reliability, and a 5-pillar pure-Go **Voice UX & Full-Duplex Engine**:
+`v0.5.2` elevates **Local Engine (`Built-in | Ollama | LM Studio`)** to a unified first-class experience across Primary, L1 Decision, L2 Grounding, and L3 Planner, hardens local model CDN downloads &amp; error privacy, verifies the single-source model catalog, declutters the Master-Detail Model Studio, and redraws multi-display authorization cards in 16:10 proportions — building on `v0.5.0 – v0.5.1`'s **Doubao-Seed-Realtime-1.0**, **OpenAI `/v1/responses` (`store: false`)**, and pure-Go **Voice UX &amp; Full-Duplex Engine**:
 
-| Pillar | Capabilities Delivered in v0.5.0 – v0.5.1 |
+| Pillar | Capabilities Delivered in v0.5.0 – v0.5.2 |
 | :--- | :--- |
+| **Unified Local Engine &amp; Hardened CDN Downloads (`v0.5.2`)** | First-class **Local Engine (`Built-in | Ollama | LM Studio`)** across Primary &amp; Role Routing with strict loopback credential isolation and lossless Custom cloud draft switching; hardened HTTPS/443 CDN redirect allowlist (`xethub` / `cdn-lfs` / GitHub Releases, live-probed 17/17), symlink/SHA-256 verification on `Start()`, closed `local_llm_err:*` error codes (zero presigned URL/path/stderr leaks), verified single-source model catalog, decluttered uniform 2-tier chip scale, and bounded 252px 16:10 display authorization cards. |
 | **Native Doubao Realtime & OpenAI Responses** | Added native **`Doubao-Seed-Realtime-1.0`** JSON V3 WebSocket primary provider with strict dual-key isolation (`openspeech.bytedance.com` vs Volcengine Ark), response-ID fencing & idle mute hints; added full-chain **OpenAI `/v1/responses`** (`"store": false` mandatory) across Custom Primary, L3 Planner, and `dive-runtime`. |
 | **Pure-Go Voice UX & Full-Duplex Engine** | Unified `MicArbiter` / `MicLease` + production Hands-Free streaming, two-tier idle token protection (**60s soft sleep + 400ms Pre-roll ring** with monotonic `FrameSeq` & zero-duplicate wake, **10m hard idle disconnect**), decoder-read-driven `PlaybackReference` + opt-in experimental `CorrelatedEchoFilter`, capability-tiered 4-state `TurnJudge`, zero-free-text `SessionLedger` + `PoliteScheduler`, and offline zero-network `dive-launcher --replay-turns`. |
 | **Master-Detail Studio & Built-in Local LLM** | Two-column Master-Detail Model Studio with required/optional role badges, cancellable per-role draft probes, collapsed 920×640-safe preset chips, embedded `llama-server` GGUF engine (Thin + Bundled packages), and 8-language UI + READMEs (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `es`, `fr`). |
@@ -141,7 +142,7 @@ Every screenshot below is captured directly from Dive Makeup `v0.5.1` running na
 <details>
 <summary><strong>v0.4.1 – v0.4.2 Highlights (Glacier Silk UI, Safety S01–S32 &amp; Code Signing)</strong></summary>
 
-`v0.5.1` refined the desktop experience on **MyGo `v1.0.0-beta.14`** with a redesigned **Primary / Role Routing / API Keys Vault** configuration workflow, Glacier Silk 2× Retina UI polish, and hardened safety &amp; signing guarantees (adversarial matrix **S01–S32**):
+`v0.4.2` refined the desktop experience on **MyGo `v1.0.0-beta.14`** with a redesigned **Primary / Role Routing / API Keys Vault** configuration workflow, Glacier Silk 2× Retina UI polish, and hardened safety &amp; signing guarantees (adversarial matrix **S01–S32**):
 
 | Pillar | Capabilities Delivered in v0.4.1 – v0.4.2 |
 | :--- | :--- |
@@ -232,9 +233,9 @@ go build -o bin/ ./cmd/...
 ./scripts/check_third_party_licenses.sh
 
 # Build reproducible installers locally
-VERSION=0.5.1 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>

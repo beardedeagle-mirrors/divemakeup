@@ -24,7 +24,7 @@
 <p>
   <a href="#オープンソースの-skydive-代替をお探しですか">Skydive 比較</a> ·
   <a href="#スクリーンショット">スクリーンショット</a> ·
-  <a href="#v051-の主な新機能">v0.5.1 新機能</a> ·
+  <a href="#v052-の主な新機能">v0.5.2 新機能</a> ·
   <a href="#ダウンロードと対応プラットフォーム">ダウンロード</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#マルチプロセス多層隔離アーキテクチャ">アーキテクチャ</a> ·
@@ -40,7 +40,7 @@
 
 **OpenAI Skydive** が切り開いたリアルタイム画面注釈と音声デスクトップ案内ワークフローが気に入っているものの、**Windows 10/11 や Linux 対応**、**macOS 14+ 互換性**、**完全なオープンソース監査性**、あるいは **BYOK（自分の API キー持ち込み）や内蔵ローカルモデルによる $0 指導** を求める方のために、**Dive Makeup** はゼロからクリーンルーム設計で開発されました。
 
-| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.5.1（オープンソース代替） |
+| 比較項目 | OpenAI Skydive（プロプライエタリ） | Dive Makeup v0.5.2（オープンソース代替） |
 | :--- | :--- | :--- |
 | **対応 OS** | ローンチ時は macOS 26+ 限定 | **macOS 14+ (`arm64`/`amd64`)**、**Windows 10/11 (`amd64`/`arm64`)**、**Linux Wayland &amp; X11 (`amd64`/`arm64`)** |
 | **ライセンス・基盤** | ChatGPT 付属のクローズドクライアント | **100% クリーンルーム Apache-2.0** 純 Go + MyGo `v1.0.0-beta.14` ネイティブ GPU（約 30 MB RSS、Electron/WebView 不使用） |
@@ -127,12 +127,13 @@
 
 ---
 
-## v0.5.1 の主な新機能
+## v0.5.2 の主な新機能
 
 `v0.5.1` は `v0.5.0` の **2 ペイン Master-Detail モデルスタジオ** と **内蔵ローカル LLM エンジン**（Thin / Bundled）に加え、ネイティブ **Doubao-Seed-Realtime-1.0**、**OpenAI `/v1/responses`（`store: false` 強制）**、OS フォーカス／WASAPI 復帰強化、および 5 つの純 Go **Voice UX 全二重エンジン** を統合しました：
 
-| 柱 | v0.5.0 – v0.5.1 の実装内容 |
+| 柱 | v0.5.0 – v0.5.2 の実装内容 |
 | :--- | :--- |
+| **統一ローカルエンジン・CDN 保護・UI 刷新（`v0.5.2`）** | メインモデルと L1/L2/L3 で **ローカルエンジン（内蔵 / Ollama / LM Studio）** を統合しループバック認証情報を厳格隔離；HTTPS/443 CDN リダイレクト許可リスト・起動時 SHA-256 検証・閉域エラーコード `local_llm_err:*`（署名 URL 非漏洩）を実装；検証済み単一モデルカタログ、2 段階統一チップ高、16:10 マルチディスプレイ許可カードへ刷新。 |
 | **Doubao リアルタイム & Responses API** | **`Doubao-Seed-Realtime-1.0`** JSON V3 ネイティブ対応（Volcengine Ark との厳格なキー分離・無音ミュート通知付き）および **OpenAI `/v1/responses`**（`store: false`）全経路対応。 |
 | **純 Go Voice UX 全二重エンジン** | 統合 `MicArbiter` + Hands-Free 連続録音、2 段階アイドル節電（60 秒ソフトスリープ + 400ms Pre-roll 復帰／10 分ハード切断）、実験的 `CorrelatedEchoFilter`、4 状態 `TurnJudge`、自由テキストゼロの `SessionLedger` + `PoliteScheduler`、オフライン `--replay-turns` を搭載。 |
 | **Master-Detail モデルスタジオ** | 左サイドバーで「必須メインモデル」と「任意拡張ロール（L1 / L2 / L3 / 音声 / ローカル / キー庫）」を明確分離。全ロールでカスタムモデル名入力と下書き接続テストに対応し、無料モデル枠ガイドへの導線も搭載。 |
@@ -204,9 +205,9 @@ go build -o bin/ ./cmd/...
 ```bash
 ./scripts/check_gates.sh
 ./scripts/check_third_party_licenses.sh
-VERSION=0.5.1 ARCH=arm64 ./scripts/package_macos.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_windows.sh
-VERSION=0.5.1 ARCH=amd64 ./scripts/package_linux.sh
+VERSION=0.5.2 ARCH=arm64 ./scripts/package_macos.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_windows.sh
+VERSION=0.5.2 ARCH=amd64 ./scripts/package_linux.sh
 ```
 
 </details>
